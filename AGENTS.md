@@ -12,15 +12,16 @@
 | [assignment/training/README.md](assignment/training/README.md) | 五个训练阶段的官方命令和 Hugging Face 产物 |
 | [assignment/planning/README.md](assignment/planning/README.md) | planner 接口（`reset`、`step`）和官方基准表 |
 | [docs/Pipeline.md](docs/Pipeline.md) | 各阶段模块的输入、输出、数据来源和 loss |
-| [docs/Analysis.md](docs/Analysis.md) | 官方结果、诊断结果、问题分析（F1–F7、H1–H4），以及**改进方向和建议顺序（第 7 节）**。选择任务前先读第 6、7 节 |
+| [docs/Analysis.md](docs/Analysis.md) | 官方结果、诊断结果、问题分析（F1–F11、H1–H4），以及**改进方向和建议顺序（第 7 节）**。选择任务前先读第 6、7 节 |
+| [docs/Experiment.md](docs/Experiment.md) | 对比实验记录：验证配置、baseline，以及每个实验相对 baseline 的配置变化、性能变化和结论 |
 
 | 目录 | 内容 |
 |---|---|
 | `assignment/training/data/` | 数据采集、缓存、teacher（`teacher.py`）、事件标注（`signals.py`）、任务环境（`task.py`） |
 | `assignment/training/training/` | 世界模型（`jepa.py`）、策略（`policy.py`）、训练和微调脚本 |
-| `assignment/training/planning/` | planner（`agent.py`）、官方评估（`evaluate.py`）、子目标生成（`goals.py`） |
+| `assignment/training/planning/` | planner（`agent.py`）、带重新定位和整段打分开关的 planner（`relocalize.py`，开关全关时与 baseline 相同）、官方评估（`evaluate.py`）、子目标生成（`goals.py`） |
 | `cube_pick/` | MuJoCo 仿真器 |
-| `scripts/test/` | 诊断工具：`diagnose_failures.py`（带事件记录和视频的评估）、`replay_subgoals.py`（离线复算子目标规则）、`diagnosis_agents.py` 和 `sim_branch.py`（切换实验、仿真器打分实验，尚未运行过） |
+| `scripts/test/` | 诊断工具：`diagnose_failures.py`（带事件记录和视频的评估）、`replay_subgoals.py`（离线复算子目标规则）、`compare_runs.py`（多次运行的同场景配对比较）、`diagnosis_agents.py` 和 `sim_branch.py`（切换实验已运行，见 Experiment 第 5 节；仿真器打分实验尚未运行过） |
 | `scripts/runpod/` | Pod 的开机初始化和环境安装脚本 |
 | `tests/` | 单元测试：`python -m unittest discover -s tests -v` |
 
@@ -126,7 +127,8 @@ python -m assignment.training.training.finetune_onpolicy \
 
 ## 6. 评估协议与已知情况
 
-- **对比必须在同一环境里成对运行**，baseline 和新方法用相同的场景和 seed。同一个 Pod 上结果逐条可复现；但换了 GPU、精度或 torch 版本，逐条结果会变（与本机 GTX 1650 的结果相比，15 条里有 10 条不同）。本机的诊断结果（`outputs/diagnosis/goal-c16/`）不能和云端逐条比较。
+- **对比必须在同一环境里成对运行**，baseline 和新方法用相同的场景和 seed。同一个 Pod 上结果逐条可复现；但换了 GPU、精度或 torch 版本，逐条结果会变（与本机 GTX 1650 的结果相比，15 条里有 10 条不同）。本机的诊断结果（`outputs/diagnosis/goal-c16/`）不能和云端逐条比较。导师发布的逐条日志也不能：前 30 个场景里峰值相同的只有 7 条。
+- **baseline 不用每次重跑**。30 个场景 × seed 0 的 baseline（带事件记录）在 `outputs/diagnosis/pod/n30/goal-e1/`，与官方评估器在本 Pod 上的结果逐条一致，新实验直接和它配对，用 `scripts/test/compare_runs.py --baseline outputs/diagnosis/pod/n30/goal-e1 --runs <新运行>`。100 个场景的 baseline 在 `outputs/diagnosis/pod/n100/goal-e1/`（前 30 条与 n30 相同）。Pod 重启或换机器后，先重跑 2–3 个场景核对放置时刻一致，再继续复用。扩大到 100 或 300 个场景时，在同一个输出目录上加大 `--scenes`，已完成的 episode 会跳过。
 - **分级评估**（详见 Analysis 7.4）：
 
   | 阶段 | 规模 | 耗时 | 配对差的标准误 |
@@ -137,7 +139,7 @@ python -m assignment.training.training.finetune_onpolicy \
 
 - **资源占用**：baseline planner 的评估是 GPU 密集的，8 个进程时 GPU 利用率约 93%，显存约 8 GB，再加进程也快不了多少。需要在仿真器里大量分支的实验（如仿真器打分）是 CPU 密集的，受约 10 个 vCPU 的限制。
 - **主指标**是 `max_placed`，即 episode 内目标区连通堆叠数的峰值。同时报告 ≥1 到 4 的比例；诊断脚本还会给出验证后的最终计数。
-- 新的结果写进 `docs/Analysis.md` 相应的章节，注明命令、规模和环境。
+- 新的对比实验写进 `docs/Experiment.md`，每个实验只写三件事：相对 baseline 改了哪些配置（与 baseline 相同的项不列）、性能变化（汇总表）、结论。不放命令、校验过程和逐场景表；验证配置与第 1 节不同时才单独说明。结论里直接写出被检验的假设，不要只写 H4、F7 这类代号。结果部分只放汇总表，不写逐条发现；"结论与局限"里数值最多一条，不写具体 episode 的数值，也不写配对差、标准误、p 值这类统计量，只说差别是否显著（标准见 Experiment 第 1 节）。每做完一个实验，在第 4 节"实验思路追踪"里加一句话结论（每个实验组一句），并更新其中的"下一步实验方向"。`docs/Analysis.md` 里只写结论和它对推断（F、H 编号）的影响。
 
 ## 7. 长时间任务
 
@@ -160,3 +162,4 @@ python -m assignment.training.training.finetune_onpolicy \
 - `scripts/test/replay_subgoals.py` 用 fp32 编码子目标，而 Pod 上的 planner 用 bf16，所以复算的下标和运行记录有极少数帧不一致（一致率 ≥ 99.7%）。需要完全一致时，给脚本加精度选项，让它和运行时一致。
 - `diagnose_failures.py --precision fp32` 只用于不支持 bf16 的 GPU，在 4090 上保持默认。
 - 实际放置数（`info['placed']`）不包含正被手接触的箱子，所以手扶着塔时计数会暂时下降。
+- 同一 Pod 上的逐条复现不是绝对的：场景 100804 在两次运行里都在分叉点之前出现了 float16 最低位级别的差异并走向不同轨迹；其余约 400 条同前缀比较都逐帧相同。配对比较的统计结论不受影响。

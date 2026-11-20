@@ -4,8 +4,10 @@
           (one policy sample, chosen without looking at the subgoal)
   sim     candidates are scored on their true outcome in the simulator instead of the
           world-model rollout; the subgoal rule and the distance are unchanged
+  reloc   RelocalizingPlanningAgent (assignment/training/planning/relocalize.py): windowed and
+          timeout subgoal relocalization and whole-rollout scoring; switches go into --config
 
-Both variants sample the same 16 candidates per step as the baseline and log every replanning step.
+switch and sim sample the same 16 candidates per step as the baseline and log every replanning step.
 """
 import multiprocessing as mp
 
@@ -14,6 +16,7 @@ import torch
 
 from assignment.training.data.cache import RAW_ACTION_DIM, STRIDE
 from assignment.training.planning.agent import GoalPlanningAgent
+from assignment.training.planning.relocalize import RelocalizingPlanningAgent
 
 import sim_branch
 
@@ -69,14 +72,15 @@ class DiagnosticAgent(GoalPlanningAgent):
 
 
 class SwitchAgent(DiagnosticAgent):
-    """switch_steps maps a scene seed to the control step from which candidate 0 is always executed."""
+    """switch_steps maps a scene seed to the control step from which candidate 0 is always executed.
+    Scenes that are not listed never switch and act like the baseline."""
 
     def __init__(self, *args, switch_steps=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.switch_steps = {int(k): int(v) for k, v in (switch_steps or {}).items()}
 
     def choose(self, raw, goal, wm_distance, record):
-        if self.calls*STRIDE >= self.switch_steps[self.scene_seed]:
+        if self.calls*STRIDE >= self.switch_steps.get(self.scene_seed, float('inf')):
             return 0
         return int(wm_distance.argmin())
 
@@ -109,4 +113,4 @@ class SimSelectionAgent(DiagnosticAgent):
         return int(true.argmin())
 
 
-VARIANTS = dict(switch=SwitchAgent, sim=SimSelectionAgent)
+VARIANTS = dict(switch=SwitchAgent, sim=SimSelectionAgent, reloc=RelocalizingPlanningAgent)
