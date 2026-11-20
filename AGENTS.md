@@ -1,0 +1,162 @@
+# AGENTS.md
+
+本文件写给在本仓库里工作的 agent，主要场景是在 Runpod Pod 上编写训练代码、训练、评估和提交代码。开始任何任务前先读完本文件。
+
+## 1. 项目与文档
+
+模拟的 22 关节灵巧手只用两路相机图像，把四个箱子叠到目标区。基线方案是：冻结的 latent 世界模型和 Diffusion Forcing 动作块策略，加一个按视觉子目标挑选候选动作的 planner。
+
+| 文档 | 内容 |
+|---|---|
+| [README.md](README.md)、[assignment/README.md](assignment/README.md) | 项目和课程作业概览 |
+| [assignment/training/README.md](assignment/training/README.md) | 五个训练阶段的官方命令和 Hugging Face 产物 |
+| [assignment/planning/README.md](assignment/planning/README.md) | planner 接口（`reset`、`step`）和官方基准表 |
+| [docs/Pipeline.md](docs/Pipeline.md) | 各阶段模块的输入、输出、数据来源和 loss |
+| [docs/Analysis.md](docs/Analysis.md) | 官方结果、诊断结果、问题分析（F1–F7、H1–H4），以及**改进方向和建议顺序（第 7 节）**。选择任务前先读第 6、7 节 |
+
+| 目录 | 内容 |
+|---|---|
+| `assignment/training/data/` | 数据采集、缓存、teacher（`teacher.py`）、事件标注（`signals.py`）、任务环境（`task.py`） |
+| `assignment/training/training/` | 世界模型（`jepa.py`）、策略（`policy.py`）、训练和微调脚本 |
+| `assignment/training/planning/` | planner（`agent.py`）、官方评估（`evaluate.py`）、子目标生成（`goals.py`） |
+| `cube_pick/` | MuJoCo 仿真器 |
+| `scripts/test/` | 诊断工具：`diagnose_failures.py`（带事件记录和视频的评估）、`replay_subgoals.py`（离线复算子目标规则）、`diagnosis_agents.py` 和 `sim_branch.py`（切换实验、仿真器打分实验，尚未运行过） |
+| `scripts/runpod/` | Pod 的开机初始化和环境安装脚本 |
+| `tests/` | 单元测试：`python -m unittest discover -s tests -v` |
+
+## 2. 协作约定
+
+- **用中文回复用户**，包括简短的进度通知。仓库里的文档也用中文；代码、命令、标识符保持原样。
+- **新的分析口径先和用户确认**。不要自行发明分类、阈值或标签，然后写进脚本、输出或视频。优先使用仓库已有的信号，例如 `signals.events`。
+- **不破坏基线复现**。新的 planner 或策略做成新类、新参数或新脚本，保证官方命令仍能复现基线结果。
+- **结论要注明样本量，以及是否成对比较**。15–30 条 episode 的结果只能说明现象存在，不能当作比例的精确估计。
+- 不确定、或有代价的操作（下载上百 GB 数据、长时间占用 GPU、删除文件）先问用户。
+
+## 3. Runpod 环境
+
+| 项目 | 情况 |
+|---|---|
+| 仓库 | `/workspace/world-model-project`，在 network volume 上，停机后保留 |
+| 容器盘 | `/` 下其余部分（apt 包、`~/.bashrc`、`~/.cache`），**停机后清空** |
+| GPU | 1 × RTX 4090，24 GB，原生 bf16 |
+| CPU | 配额约 **10 个 vCPU**（超线程）。`nproc` 和 `os.cpu_count()` 显示的 48 是宿主机核数，不能用来设进程数 |
+| 内存 | 上限约 43 GB |
+| 网络 | PyPI 很慢（约 1–2 MB/s），装包用 `uv`；Hugging Face 很快 |
+| 环境 | `.venv`：Python 3.12、torch 2.14.0+cu130、mujoco 3.13.0、numpy 2.5.3，与锁定版本一致 |
+
+**每次开机后先运行：**
+
+```bash
+cd /workspace/world-model-project
+bash scripts/runpod/pod_init.sh    # 补装 libegl1，并在 ~/.bashrc 里设置 MUJOCO_GL=egl、激活 .venv
+source ~/.bashrc
+```
+
+- 在部署时设置的环境变量，SSH 会话和新 shell 里看不到。所有仿真和渲染命令都要确保有 `MUJOCO_GL=egl PYOPENGL_PLATFORM=egl`。
+- `.venv` 损坏或要换新 volume 时，用 `bash scripts/runpod/install_env.sh` 重建。它和 `scripts/setup.sh` 步骤相同，只是用 uv 下载。
+
+## 4. 数据与权重
+
+已下载：
+
+```
+checkpoints/jepa/smwm-c3/model.pt                 世界模型（Stage 4 微调后，planner 用这个）
+checkpoints/policy/df-smwm-c1-sigma04/policy.pt   学生策略
+dataset/goals/scripted-val300-every80/goals.npz   300 个验证场景的子目标
+```
+
+按需下载（都在 Hugging Face 上，公开，不需要 token）：
+
+```bash
+# 策略训练（Stage 3）和 predictor 微调（Stage 4）用的派生数据，约 13 GB
+hf download YongYong/cis6280-stack-datasets-v2 --repo-type dataset --local-dir dataset --include "derived/*" "onpolicy-smwm-c3/*"
+# Stage 4 微调的起点
+hf download YongYong/cis6280-stack-world-models-v2 jepa/smwm-c3/pretrain.pt --local-dir checkpoints
+# teacher（读特权状态的 MLP，做 DAgger 时用）
+hf download YongYong/cis6280-stack-world-models-v2 bc/step-050000.pt --local-dir checkpoints
+```
+
+原始 episode 约 190 GB，只有 Analysis 7.2 的"干净标签加全部噪声等级"才需要。它超过当前 volume 的 94 GB，要先请用户扩容。
+
+`dataset/`、`checkpoints/`、`outputs/` 都被 `.gitignore` 排除。训练和评估的输出统一放在 `outputs/` 下。
+
+## 5. 常用命令
+
+以下都在仓库根目录执行，并已激活 `.venv`、设置好 `MUJOCO_GL=egl`。
+
+**官方评估**（务必传 `--out-dir`，否则会写到 `checkpoints/` 下）：
+
+```bash
+# 有子目标的 baseline planner
+python -m assignment.training.planning.evaluate checkpoints/policy/df-smwm-c1-sigma04/policy.pt \
+  --world-model checkpoints/jepa/smwm-c3/model.pt --kind goal \
+  --goals dataset/goals/scripted-val300-every80/goals.npz \
+  --scenes 30 --target-count 4 --horizon 1795 --sample-seeds 0 \
+  --configs '{"candidates":16,"generate":16,"execute":1,"tau":0.25}' \
+  --gpus 0 --workers 8 --out-dir outputs/eval/<名字>
+
+# 无规划（单采样）：去掉 --kind 和 --goals，configs 改为 '{"generate":16,"execute":1}'
+```
+
+完整基准用 `--scenes 300 --sample-seeds 0 2 3`。
+
+**诊断**（记录事件、验证后的最终计数、逐帧 latent 和带标注的视频）：
+
+```bash
+python scripts/test/diagnose_failures.py --scenes 15 --workers 8 --out outputs/diagnosis/pod/<名字>
+python scripts/test/diagnose_failures.py --config '{"generate":16,"execute":1}' --scenes 15 --workers 8 --out outputs/diagnosis/pod/<名字>
+python scripts/test/replay_subgoals.py --run outputs/diagnosis/pod/<名字>
+```
+
+**训练**（官方命令见 [assignment/training/README.md](assignment/training/README.md)，输出放在 `outputs/train/`）：
+
+```bash
+# Stage 3 策略
+python -m assignment.training.training.train_policy \
+  --cache dataset/derived/jepa-cache-4cube-20k --latents dataset/derived/latents-smwm-c3 \
+  --out outputs/train/<名字> --context 1 --max-sigma 0.04 --steps 200000
+
+# Stage 4 predictor 微调
+python -m assignment.training.training.finetune_onpolicy \
+  --data dataset/onpolicy-smwm-c3 --init checkpoints/jepa/smwm-c3/pretrain.pt \
+  --goals dataset/goals/scripted-val300-every80/goals.npz --out outputs/train/<名字>
+```
+
+策略训练会把全部 latent 和动作放进显存，训练集和验证集各一份，估计共约 9 GB。在 4090 上的训练耗时还没有实测过。
+
+## 6. 评估协议与已知情况
+
+- **对比必须在同一环境里成对运行**，baseline 和新方法用相同的场景和 seed。同一个 Pod 上结果逐条可复现；但换了 GPU、精度或 torch 版本，逐条结果会变（与本机 GTX 1650 的结果相比，15 条里有 10 条不同）。本机的诊断结果（`outputs/diagnosis/goal-c16/`）不能和云端逐条比较。
+- **分级评估**（详见 Analysis 7.4）：
+
+  | 阶段 | 规模 | 耗时 | 配对差的标准误 |
+  |---|---|---|---|
+  | 筛选 | 30 场景 × seed 0 | 约 5 分钟 | 约 0.26 |
+  | 确认 | 100 场景 × seed 0 | 约 17 分钟 | 约 0.15 |
+  | 最终 | 300 场景 × seed 0、2、3 | 约 2.5 小时 | 约 0.05 |
+
+- **资源占用**：baseline planner 的评估是 GPU 密集的，8 个进程时 GPU 利用率约 93%，显存约 8 GB，再加进程也快不了多少。需要在仿真器里大量分支的实验（如仿真器打分）是 CPU 密集的，受约 10 个 vCPU 的限制。
+- **主指标**是 `max_placed`，即 episode 内目标区连通堆叠数的峰值。同时报告 ≥1 到 4 的比例；诊断脚本还会给出验证后的最终计数。
+- 新的结果写进 `docs/Analysis.md` 相应的章节，注明命令、规模和环境。
+
+## 7. 长时间任务
+
+- 用 `nohup ... > 日志 2>&1 < /dev/null &` 在后台运行，日志放在对应的 `outputs/` 目录里。SSH 断开不会影响任务。
+- 停止进程时**按 PID 停止**，不要用 `pkill -f <字符串>`：如果执行命令的 shell 命令行里也含有这个字符串，会把 shell 自己一起杀掉。
+- 训练要定期保存 checkpoint（现有训练脚本已经会保存），以便中断后能继续。
+- Pod 按时间计费。任务结束、Pod 空闲时告诉用户。
+
+## 8. Git
+
+- 远程 `origin` 是 `https://github.com/Yanqian-W/world-model-project`（私有），分支是 `main`。
+- **可以提交（commit）；推送（push）之前先征得用户同意。**
+- 提交前确认仓库内已设置 `git config user.name` 和 `user.email`。没有设置就请用户设置，不要自己编造身份。
+- 推送用 HTTPS 和 fine-grained token。agent 无法输入 token，所以由用户推送，或者请用户先配置好凭据。
+- 不要提交：`outputs/`、`dataset/`、`checkpoints/`、`.venv/`（都已被忽略），以及任何 token、密钥或凭据。
+- commit message 用英文，写清楚改了什么，与现有提交风格一致。提交前跑相关的测试，或做一次最小规模的运行验证。
+
+## 9. 已知问题
+
+- `scripts/test/replay_subgoals.py` 用 fp32 编码子目标，而 Pod 上的 planner 用 bf16，所以复算的下标和运行记录有极少数帧不一致（一致率 ≥ 99.7%）。需要完全一致时，给脚本加精度选项，让它和运行时一致。
+- `diagnose_failures.py --precision fp32` 只用于不支持 bf16 的 GPU，在 4090 上保持默认。
+- 实际放置数（`info['placed']`）不包含正被手接触的箱子，所以手扶着塔时计数会暂时下降。
