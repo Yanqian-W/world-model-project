@@ -1,6 +1,6 @@
 # 训练流程与模块总览
 
-按训练阶段汇总每个模块的输入、输出、数据来源和训练目标。命令见 [assignment/training/README.md](../assignment/training/README.md)。
+按训练阶段汇总每个模块的输入、输出、数据来源和训练目标。命令见 [assignment/training/README.md](../../assignment/training/README.md)。
 
 ## 符号
 
@@ -44,15 +44,15 @@
 
 不在 README 的五个阶段内，Teacher 权重 `bc/step-050000.pt` 直接下载。
 
-- **规则脚本**（[scripted.py](../assignment/training/data/scripted.py)）：读仿真器真值的手写控制器，失败后可重试。用途有两个：给 Teacher 提供示范；在验证场景上生成子目标图像（Stage 5）。
-- **Teacher**（[teacher.py](../assignment/training/data/teacher.py)，训练脚本 [train_stack_bc.py](../scripts/train_stack_bc.py)）：MLP，输入 190 维特权特征（本体 75 维、手与目标区相对位置、每个物体相对手和目标区的位姿、速度、接触力、尺寸、质量、摩擦等）。
+- **规则脚本**（[scripted.py](../../assignment/training/data/scripted.py)）：读仿真器真值的手写控制器，失败后可重试。用途有两个：给 Teacher 提供示范；在验证场景上生成子目标图像（Stage 5）。
+- **Teacher**（[teacher.py](../../assignment/training/data/teacher.py)，训练脚本 [train_stack_bc.py](../../scripts/train_stack_bc.py)）：MLP，输入 190 维特权特征（本体 75 维、手与目标区相对位置、每个物体相对手和目标区的位姿、速度、接触力、尺寸、质量、摩擦等）。
 - **目标**：DART 式行为克隆。轨迹是加噪后执行的轨迹，标签是脚本在该状态下的**干净动作** $a^\ast$，所以偏离状态上也有纠正标签：
 
 $$\mathcal{L}_{\text{BC}} = \frac{1}{10}\sum_{k=0}^{9} \big\|\pi_T(s_t)_k - a^\ast_{t+k}\big\|_2^2$$
 
 ## Stage 1：示范数据
 
-[collect.py](../assignment/training/data/collect.py)、[cache.py](../assignment/training/data/cache.py)
+[collect.py](../../assignment/training/data/collect.py)、[cache.py](../../assignment/training/data/cache.py)
 
 - **来源**：Teacher 在 2 万个场景上闭环运行，每 5 步重新规划；放满 4 个或到 1795 步停止。
 - **噪声**：每条 episode 固定一个 σ（10% 为 0，其余在 0.005–0.2 对数均匀采样），每步给 Teacher 动作加高斯噪声。
@@ -62,7 +62,7 @@ $$\mathcal{L}_{\text{BC}} = \frac{1}{10}\sum_{k=0}^{9} \big\|\pi_T(s_t)_k - a^\a
 
 ## Stage 2：世界模型预训练
 
-[jepa.py](../assignment/training/training/jepa.py)、[train_jepa.py](../assignment/training/training/train_jepa.py)，输出 `pretrain.pt`
+[jepa.py](../../assignment/training/training/jepa.py)、[train_jepa.py](../../assignment/training/training/train_jepa.py)，输出 `pretrain.pt`
 
 | 子模块 | 输入 → 输出 |
 |---|---|
@@ -80,7 +80,7 @@ $$\mathcal{L}_{\text{WM}} = \big\|\hat z_{t+1} - z_{t+1}\big\|_2^2 + \lambda\,\b
 
 ## Stage 3：学生策略
 
-[encode.py](../assignment/training/data/encode.py)、[policy.py](../assignment/training/training/policy.py)、[train_policy.py](../assignment/training/training/train_policy.py)，输出 `policy.pt`
+[encode.py](../../assignment/training/data/encode.py)、[policy.py](../../assignment/training/training/policy.py)、[train_policy.py](../../assignment/training/training/train_policy.py)，输出 `policy.pt`
 
 - **输入**：冻结编码器给出的当前一帧 $z_t$（`context = 1`，标准化）。没有历史帧、本体感觉和子目标。
 - **输出**：16 个动作块 $A_{t:t+15}$（80 步，8 s）。
@@ -93,7 +93,7 @@ $$x_i = (1 - t_i)\,A_i + t_i\,\epsilon_i, \qquad \mathcal{L}_{\text{DF}} = \sum_
 
 ## Stage 4：世界模型 predictor 的 on-policy 微调
 
-[collect_onpolicy.py](../assignment/training/data/collect_onpolicy.py)、[finetune_onpolicy.py](../assignment/training/training/finetune_onpolicy.py)，输出 `model.pt`
+[collect_onpolicy.py](../../assignment/training/data/collect_onpolicy.py)、[finetune_onpolicy.py](../../assignment/training/training/finetune_onpolicy.py)，输出 `model.pt`
 
 - **动机**：Stage 2 只在 Teacher 的动作上学了单步预测，而 planner 需要对学生策略的动作做 16 步预测。
 - **数据**：学生策略闭环运行（单采样，执行第一个动作块）。在 25% 的重规划时刻保存仿真器状态，采样 16 条候选，每条都从同一状态在仿真器里真实执行 80 步，并把得到的 16 帧编码成 latent。每个样本包含 3 帧上下文 latent、其间的 2 个动作块、16 条候选动作和各自的 16 帧真实 latent。
@@ -106,7 +106,7 @@ $$\mathcal{L}_{\text{FT}} = \frac{1}{16}\sum_{h=1}^{16} \big\|\hat z_{t+h} - z_{
 
 ## Stage 5：子目标、规划与评估
 
-[goals.py](../assignment/training/planning/goals.py)、[agent.py](../assignment/training/planning/agent.py)、[evaluate.py](../assignment/training/planning/evaluate.py)
+[goals.py](../../assignment/training/planning/goals.py)、[agent.py](../../assignment/training/planning/agent.py)、[evaluate.py](../../assignment/training/planning/evaluate.py)
 
 **子目标图像**：规则脚本在同一场景上运行，每 80 个控制步存一帧，直到第一次放满 4 个（那一帧是最后一个子目标）。每个场景 18–22 帧。子目标是参考轨迹的**时间切片**，不是语义阶段；间隔 80 步正好等于策略一条候选的长度。
 

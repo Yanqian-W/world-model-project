@@ -11,9 +11,10 @@
 | [README.md](README.md)、[assignment/README.md](assignment/README.md) | 项目和课程作业概览 |
 | [assignment/training/README.md](assignment/training/README.md) | 五个训练阶段的官方命令和 Hugging Face 产物 |
 | [assignment/planning/README.md](assignment/planning/README.md) | planner 接口（`reset`、`step`）和官方基准表 |
-| [docs/Pipeline.md](docs/Pipeline.md) | 各阶段模块的输入、输出、数据来源和 loss |
-| [docs/Analysis.md](docs/Analysis.md) | 官方结果、诊断结果、问题分析（F1–F11、H1–H4），以及**改进方向和建议顺序（第 7 节）**。选择任务前先读第 6、7 节 |
-| [docs/Experiment.md](docs/Experiment.md) | 对比实验记录：验证配置、baseline，以及每个实验相对 baseline 的配置变化、性能变化和结论 |
+| [docs/cn/Pipeline.md](docs/cn/Pipeline.md) | 各阶段模块的输入、输出、数据来源和 loss |
+| [docs/cn/Analysis.md](docs/cn/Analysis.md) | 官方结果、诊断结果、问题分析（F1–F11、H1–H4），以及**改进方向和建议顺序（第 7 节）**。选择任务前先读第 6、7 节 |
+| [docs/cn/Experiment.md](docs/cn/Experiment.md) | 对比实验记录：验证配置、baseline，以及每个实验相对 baseline 的配置变化、性能变化和结论 |
+| [docs/cn/Policy.md](docs/cn/Policy.md) | 策略算法层面的调研：改进方向、与本项目的关系、参考文献。实验结果不放这里 |
 
 | 目录 | 内容 |
 |---|---|
@@ -128,7 +129,7 @@ python -m assignment.training.training.finetune_onpolicy \
 ## 6. 评估协议与已知情况
 
 - **对比必须在同一环境里成对运行**，baseline 和新方法用相同的场景和 seed。同一个 Pod 上结果逐条可复现；但换了 GPU、精度或 torch 版本，逐条结果会变（与本机 GTX 1650 的结果相比，15 条里有 10 条不同）。本机的诊断结果（`outputs/diagnosis/goal-c16/`）不能和云端逐条比较。导师发布的逐条日志也不能：前 30 个场景里峰值相同的只有 7 条。
-- **baseline 不用每次重跑**。30 个场景 × seed 0 的 baseline（带事件记录）在 `outputs/diagnosis/pod/n30/goal-e1/`，与官方评估器在本 Pod 上的结果逐条一致，新实验直接和它配对，用 `scripts/test/compare_runs.py --baseline outputs/diagnosis/pod/n30/goal-e1 --runs <新运行>`。100 个场景的 baseline 在 `outputs/diagnosis/pod/n100/goal-e1/`（前 30 条与 n30 相同）。Pod 重启或换机器后，先重跑 2–3 个场景核对放置时刻一致，再继续复用。扩大到 100 或 300 个场景时，在同一个输出目录上加大 `--scenes`，已完成的 episode 会跳过。
+- **baseline 不用每次重跑**。30 个场景 × seed 0 的 baseline（带事件记录）在 `outputs/diagnosis/pod/n30/goal-e1/`，与官方评估器在本 Pod 上的结果逐条一致，新实验直接和它配对，用 `scripts/test/compare_runs.py --baseline outputs/diagnosis/pod/n30/goal-e1 --runs <新运行>`。100 个场景的 baseline 在 `outputs/diagnosis/pod/n100/goal-e1/`（前 30 条与 n30 相同）。无规划（单采样）策略的 100 个场景在 `outputs/diagnosis/pod/n100/nogoal/`（平均峰值 1.13），评估重训的策略时用它配对。Pod 重启或换机器后，先重跑 2–3 个场景核对放置时刻一致，再继续复用。扩大到 100 或 300 个场景时，在同一个输出目录上加大 `--scenes`，已完成的 episode 会跳过。
 - **分级评估**（详见 Analysis 7.4）：
 
   | 阶段 | 规模 | 耗时 | 配对差的标准误 |
@@ -139,7 +140,7 @@ python -m assignment.training.training.finetune_onpolicy \
 
 - **资源占用**：baseline planner 的评估是 GPU 密集的，8 个进程时 GPU 利用率约 93%，显存约 8 GB，再加进程也快不了多少。需要在仿真器里大量分支的实验（如仿真器打分）是 CPU 密集的，受约 10 个 vCPU 的限制。
 - **主指标**是 `max_placed`，即 episode 内目标区连通堆叠数的峰值。同时报告 ≥1 到 4 的比例；诊断脚本还会给出验证后的最终计数。
-- 新的对比实验写进 `docs/Experiment.md`，每个实验只写三件事：相对 baseline 改了哪些配置（与 baseline 相同的项不列）、性能变化（汇总表）、结论。不放命令、校验过程和逐场景表；验证配置与第 1 节不同时才单独说明。结论里直接写出被检验的假设，不要只写 H4、F7 这类代号。结果部分只放汇总表，不写逐条发现；"结论与局限"里数值最多一条，不写具体 episode 的数值，也不写配对差、标准误、p 值这类统计量，只说差别是否显著（标准见 Experiment 第 1 节）。每做完一个实验，在第 4 节"实验思路追踪"里加一句话结论（每个实验组一句），并更新其中的"下一步实验方向"。`docs/Analysis.md` 里只写结论和它对推断（F、H 编号）的影响。
+- 新的对比实验写进 `docs/cn/Experiment.md`，每个实验只写三件事：相对 baseline 改了哪些配置（与 baseline 相同的项不列）、性能变化（汇总表）、结论。不放命令、校验过程和逐场景表；验证配置与第 1 节不同时才单独说明。结论里直接写出被检验的假设，不要只写 H4、F7 这类代号。结果部分只放汇总表，不写逐条发现；"结论与局限"里数值最多一条，不写具体 episode 的数值，也不写配对差、标准误、p 值这类统计量，只说差别是否显著（标准见 Experiment 第 1 节）。每做完一个实验，在第 4 节"实验思路追踪"里加一句话结论（每个实验组一句），并更新其中的"下一步实验方向"。`docs/cn/Analysis.md` 里只写结论和它对推断（F、H 编号）的影响。
 
 ## 7. 长时间任务
 

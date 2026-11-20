@@ -6,6 +6,9 @@
           world-model rollout; the subgoal rule and the distance are unchanged
   reloc   RelocalizingPlanningAgent (assignment/training/planning/relocalize.py): windowed and
           timeout subgoal relocalization and whole-rollout scoring; switches go into --config
+  takeover          one-sample student policy (no planning) until a takeover point, then the
+                    privileged teacher controls to the end of the episode
+  takeover_planner  the same with the baseline planner (GoalPlanningAgent) as the student
 
 switch and sim sample the same 16 candidates per step as the baseline and log every replanning step.
 """
@@ -15,7 +18,8 @@ import numpy as np
 import torch
 
 from assignment.training.data.cache import RAW_ACTION_DIM, STRIDE
-from assignment.training.planning.agent import GoalPlanningAgent
+from assignment.training.data.signals import row_lifted, tower
+from assignment.training.planning.agent import GoalPlanningAgent, LatentPolicyAgent
 from assignment.training.planning.relocalize import RelocalizingPlanningAgent
 
 import sim_branch
@@ -113,4 +117,89 @@ class SimSelectionAgent(DiagnosticAgent):
         return int(true.argmin())
 
 
-VARIANTS = dict(switch=SwitchAgent, sim=SimSelectionAgent, reloc=RelocalizingPlanningAgent)
+class _Takeover:
+    """Mixin: the student agent it is combined with acts until a takeover point, then the teacher
+    (BCPolicy on privileged state) controls to the end of the episode.
+
+    stall          take over when the placed count, checked at every block boundary, has not risen above
+                   its previous maximum for this many control steps
+    takeover_step  take over at this control step instead (0 = the teacher from the start)
+    rehome         before the teacher starts, drive the joint targets back to their initial values with
+                   bounded increments: 'fingers' (the 22 finger joints, wrist stays) or 'full' (fingers
+                   while the wrist rises, then wrist xy, then wrist height). Skipped when a box is held.
+
+    Diagnostic only: the trigger and the teacher read the simulator state. The run is identical to the
+    student-only run (the student agent with the same config) up to the takeover.
+    """
+
+    def __init__(self, *args, teacher='checkpoints/bc/step-050000.pt', stall=400, takeover_step=None, rehome=None,
+                 **kwargs):
+        super().__init__(*args, **kwargs)
+        self.teacher_path, self.stall, self.takeover_step, self.rehome = teacher, stall, takeover_step, rehome
+
+    def begin(self, env, scene_seed):
+        from assignment.training.data.teacher import BCPolicy
+        self.env, self.calls = env, 0
+        self.teacher = BCPolicy(env.env, dict(checkpoint=self.teacher_path, execute=STRIDE))
+        self.peak, self.progress, self.taken = 0, 0, None
+        self.home, self.phase, self.rehoming, self.rehome_steps, self.held, self.targets_log = env.env.targets.copy(), 0, False, 0, False, []
+
+    def end(self):
+        step, placed = self.taken if self.taken is not None else (-1, -1)
+        return dict(takeover_step=np.int32(step), takeover_placed=np.int8(placed), rehome_steps=np.int32(self.rehome_steps),
+                    held_at_takeover=np.bool_(self.held), targets=np.asarray(self.targets_log, np.float32))
+
+    def _rehome_block(self, sim):
+        """STRIDE bounded increments toward the initial joint targets; clears self.rehoming when they are reached."""
+        block, t = np.zeros((STRIDE, RAW_ACTION_DIM), np.float32), sim.targets.copy()
+        top = min(sim.high[2], self.home[2]+.12)
+        for i in range(STRIDE):
+            goal = t.copy()
+            goal[3:] = self.home[3:]
+            if self.rehome == 'full':
+                goal[:3] = ((t[0], t[1], top), (self.home[0], self.home[1], top), self.home[:3])[self.phase]
+            block[i] = np.clip((goal-t)/sim.action_scale, -1, 1)
+            t = np.clip(t+block[i]*sim.action_scale, sim.low, sim.high)
+            self.rehome_steps += 1
+            if np.abs(goal-t).max() < 1e-5:
+                if self.rehome == 'full' and self.phase < 2:
+                    self.phase += 1
+                else:
+                    self.rehoming = False
+                    break
+        return block
+
+    @torch.no_grad()
+    def step(self, frame):
+        step, sim = self.calls*STRIDE, self.env.env
+        self.calls += 1
+        placed = int(tower(sim.history[-1], self.env.goal, self.env.half)[0].sum())-self.env.start_count
+        if placed > self.peak:
+            self.peak, self.progress = placed, step
+        self.targets_log.append(sim.targets.copy())
+        if self.taken is None and (step >= self.takeover_step if self.takeover_step is not None
+                                   else step-self.progress >= self.stall):
+            self.taken = (step, placed)
+            self.held = bool(row_lifted(sim.history[-1]).any())
+            self.rehoming = self.rehome is not None and not self.held
+        if self.taken is None:
+            return super().step(frame)
+        x = torch.from_numpy(np.ascontiguousarray(frame)).to(self.device)[None, None]
+        with self._autocast():
+            z = self.encoder.encode(x)[0, 0].float()
+        self.history = (self.history+[(z-self.z_mean)/self.z_std])[-self.policy.cfg.context:]   # latent log only
+        if self.rehoming:
+            return self._rehome_block(sim)
+        return np.stack([self.teacher.action(sim, sim.elapsed_steps)[0] for _ in range(STRIDE)]).astype(np.float32)
+
+
+class TeacherTakeoverAgent(_Takeover, LatentPolicyAgent):
+    """Student: one-sample policy without planning."""
+
+
+class PlannerTakeoverAgent(_Takeover, GoalPlanningAgent):
+    """Student: baseline planner."""
+
+
+VARIANTS = dict(switch=SwitchAgent, sim=SimSelectionAgent, reloc=RelocalizingPlanningAgent,
+                takeover=TeacherTakeoverAgent, takeover_planner=PlannerTakeoverAgent)

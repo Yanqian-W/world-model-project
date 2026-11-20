@@ -1,4 +1,4 @@
-"""Planner with a relocalizing subgoal index, whole-rollout scoring and a stall gate (docs/Experiment.md).
+"""Planner with a relocalizing subgoal index, whole-rollout scoring and a stall gate (docs/cn/Experiment.md).
 
 GoalPlanningAgent with four changes, each with its own switch:
 

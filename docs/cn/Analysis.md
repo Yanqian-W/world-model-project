@@ -4,9 +4,9 @@
 
 | 层 | 形式 | 输入 | 来源 |
 |---|---|---|---|
-| 规则脚本 `ScriptedStackPolicy` | 手写控制器，失败后重试 | 仿真器真值 | [scripted.py](../assignment/training/data/scripted.py)；子目标图像由它生成 |
-| Teacher `ChunkMLP` | 4 层 MLP，对脚本做行为克隆（DART 式加噪） | 190 维特权特征（位姿、接触力、质量、摩擦） | [teacher.py](../assignment/training/data/teacher.py)；录制了 2 万条示范 |
-| 学生 `DFPolicy` | Diffusion Forcing，输出 16 个动作块（8 s） | 单帧图像的 192 维 latent | [policy.py](../assignment/training/training/policy.py)；模仿 teacher |
+| 规则脚本 `ScriptedStackPolicy` | 手写控制器，失败后重试 | 仿真器真值 | [scripted.py](../../assignment/training/data/scripted.py)；子目标图像由它生成 |
+| Teacher `ChunkMLP` | 4 层 MLP，对脚本做行为克隆（DART 式加噪） | 190 维特权特征（位姿、接触力、质量、摩擦） | [teacher.py](../../assignment/training/data/teacher.py)；录制了 2 万条示范 |
+| 学生 `DFPolicy` | Diffusion Forcing，输出 16 个动作块（8 s） | 单帧图像的 192 维 latent | [policy.py](../../assignment/training/training/policy.py)；模仿 teacher |
 
 Baseline planner（`GoalPlanningAgent`）：每 0.5 s 让学生采样 16 条候选，用世界模型想象，选终点 latent 离当前子目标最近的一条，执行第一块。
 
@@ -80,7 +80,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test\run_diagnosis.p
 .venv\Scripts\python scripts/test/diagnose_failures.py --summarize-only --out outputs/diagnosis/goal-c16
 ```
 
-[scripts/test/diagnose_failures.py](../scripts/test/diagnose_failures.py) 沿用官方评估的循环和 seed，另外记录每步的仿真器真值，用 [signals.py](../assignment/training/data/signals.py) 的 `events` 标注事件，并在 1795 步后执行仿真器自带的撤手和 3 秒静置检查，得到验证后的最终堆叠数。
+[scripts/test/diagnose_failures.py](../../scripts/test/diagnose_failures.py) 沿用官方评估的循环和 seed，另外记录每步的仿真器真值，用 [signals.py](../../assignment/training/data/signals.py) 的 `events` 标注事件，并在 1795 步后执行仿真器自带的撤手和 3 秒静置检查，得到验证后的最终堆叠数。
 
 速度：GTX 1650 上每次重规划约 0.3–0.4 s，瓶颈是策略采样的 GPU 计算，多进程无法加速；fp16 在这张卡上比 fp32 慢约 3 倍。
 
@@ -125,13 +125,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test\run_diagnosis.p
 
 ### 6.2 子阶段判定规则
 
-规则只有一个条件（[agent.py](../assignment/training/planning/agent.py) 的 `goal_index`）：当前帧 latent $z$ 到当前子目标 $g_m$ 的距离，小于 $g_m$ 与上一个子目标距离的 $\tau = 0.25$ 倍，下标就加一。
+规则只有一个条件（[agent.py](../../assignment/training/planning/agent.py) 的 `goal_index`）：当前帧 latent $z$ 到当前子目标 $g_m$ 的距离，小于 $g_m$ 与上一个子目标距离的 $\tau = 0.25$ 倍，下标就加一。
 
 $$\|z - g_m\|_2^2 < \tau\,\|g_m - g_{m-1}\|_2^2 \;\Rightarrow\; m \leftarrow m + 1$$
 
 与直觉不同的四点：
 
-1. **子目标不是语义阶段。** 它是规则脚本在同一场景跑出的参考轨迹，每 80 步截一帧，每个场景 18–22 帧（[goals.py](../assignment/training/planning/goals.py)）。很多帧是"箱子还在手里搬运"这样的瞬态。
+1. **子目标不是语义阶段。** 它是规则脚本在同一场景跑出的参考轨迹，每 80 步截一帧，每个场景 18–22 帧（[goals.py](../../assignment/training/planning/goals.py)）。很多帧是"箱子还在手里搬运"这样的瞬态。
 2. **判定只看单帧 latent 的 L2 距离。** 没有"是否抓住、是否放稳"的判断。阈值是相对的：相邻两个子目标越像，绝对阈值越严。
 3. **下标只进不退，且必须逐个通过。** 错过一个，后面的全部轮不到；箱子掉落或塔倒塌后也不会回退。
 4. **策略看不到子目标。** 子目标只决定 16 条候选里执行哪一条，不改变策略生成什么候选。
@@ -142,14 +142,14 @@ $$\|z - g_m\|_2^2 < \tau\,\|g_m - g_{m-1}\|_2^2 \;\Rightarrow\; m \leftarrow m +
 .venv\Scripts\python scripts/test/replay_subgoals.py --run outputs/diagnosis/goal-c16
 ```
 
-[scripts/test/replay_subgoals.py](../scripts/test/replay_subgoals.py) 不做仿真：它把子目标图像重新编码，在每条 episode 保存的逐帧 latent 上重放 6.2 的规则。重放得到的下标与运行时记录的下标逐帧一致（15 条均为 100%），所以下面的量就是 planner 运行时实际用到的量。完整结果在 `outputs/diagnosis/goal-c16/subgoal_replay.json`。
+[scripts/test/replay_subgoals.py](../../scripts/test/replay_subgoals.py) 不做仿真：它把子目标图像重新编码，在每条 episode 保存的逐帧 latent 上重放 6.2 的规则。重放得到的下标与运行时记录的下标逐帧一致（15 条均为 100%），所以下面的量就是 planner 运行时实际用到的量。完整结果在 `outputs/diagnosis/goal-c16/subgoal_replay.json`。
 
 | 量 | 定义 |
 |---|---|
 | `d/gap` | $\|z_t - g_m\|_2^2 \,/\, \|g_m - g_{m-1}\|_2^2$，小于 0.25 时通过 |
 | 子目标画面中的已放置数 | 参考轨迹在该子目标所在时刻已放置的箱子数（`goals.npz` 的 `steps` 与 `sub_steps`） |
 | 实际已放置数 | 环境的 `info['placed']` |
-| 抓取尝试 | [signals.py](../assignment/training/data/signals.py) 的 `grasp_attempt` 事件 |
+| 抓取尝试 | [signals.py](../../assignment/training/data/signals.py) 的 `grasp_attempt` 事件 |
 
 子目标编号从 1 开始，与视频左上角的 `subgoal k/N` 一致。
 
@@ -205,7 +205,7 @@ $$\|z - g_m\|_2^2 < \tau\,\|g_m - g_{m-1}\|_2^2 \;\Rightarrow\; m \leftarrow m +
 | H2　latent 距离主要由手的位姿决定，对箱子状态不敏感。画面里手占的像素远多于箱子，而世界模型的防坍缩项（逆动力学）只要求 latent 保留能还原动作的信息。 | F4 中 100069 的 4 次通过。F10：参考轨迹里相隔一个周期的两帧比相邻两帧还近，按最近邻定位会数错周期。 | 在 latent 上训练探针预测已放置数和是否持有箱子。 |
 | H3　世界模型的预测误差不是主要瓶颈。 | 无直接依据，需要排除。 | 用仿真器代替世界模型给 16 条候选打分（子目标规则和距离不变），与 baseline 配对比较，并记录每条候选的真实结果。 |
 
-切换实验（`scripts/test/diagnose_failures.py --variant switch`）的结果见 6.8。H3 的实验代码已写好但没有运行过：`--variant sim`，实现在 [scripts/test/diagnosis_agents.py](../scripts/test/diagnosis_agents.py) 和 [scripts/test/sim_branch.py](../scripts/test/sim_branch.py)。H3 的实验只能排除世界模型这一个因素；它保留了子目标规则，不能单独回答"策略给出的候选里有没有好的"。
+切换实验（`scripts/test/diagnose_failures.py --variant switch`）的结果见 6.8。H3 的实验代码已写好但没有运行过：`--variant sim`，实现在 [scripts/test/diagnosis_agents.py](../../scripts/test/diagnosis_agents.py) 和 [scripts/test/sim_branch.py](../../scripts/test/sim_branch.py)。H3 的实验只能排除世界模型这一个因素；它保留了子目标规则，不能单独回答"策略给出的候选里有没有好的"。
 
 H3 的代价：每次重规划要把 16 条候选各在仿真器里执行 80 步，一条 episode 的仿真步数约为正常的 256 倍（约 46 万步）。Pod 上每步 3.5 ms，一条约 27 CPU 分钟，15 条约 6.7 CPU 小时；Pod 的配额约 10 个 vCPU（超线程），需要 1–1.5 小时。
 
