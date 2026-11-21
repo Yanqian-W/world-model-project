@@ -11,6 +11,9 @@
   takeover_planner  the same with the baseline planner (GoalPlanningAgent) as the student
   takeover_script   as takeover, but the scripted reference controller (the one that produced the
                     subgoal images) takes over instead of the teacher
+  proprio           one-sample policy without planning whose observation also includes the 75-D
+                    proprioception (assignment/training/planning/proprio_agent.py); for policies
+                    fine-tuned with finetune_policy.py --proprio
 
 switch and sim sample the same 16 candidates per step as the baseline and log every replanning step.
 """
@@ -22,6 +25,7 @@ import torch
 from assignment.training.data.cache import RAW_ACTION_DIM, STRIDE
 from assignment.training.data.signals import row_lifted, tower
 from assignment.training.planning.agent import GoalPlanningAgent, LatentPolicyAgent
+from assignment.training.planning.proprio_agent import ProprioPolicyAgent
 from assignment.training.planning.relocalize import RelocalizingPlanningAgent
 
 import sim_branch
@@ -293,4 +297,4 @@ class ScriptTakeoverAgent(_ScriptTakeover, LatentPolicyAgent):
 
 VARIANTS = dict(switch=SwitchAgent, sim=SimSelectionAgent, reloc=RelocalizingPlanningAgent,
                 takeover=TeacherTakeoverAgent, takeover_planner=PlannerTakeoverAgent,
-                takeover_script=ScriptTakeoverAgent)
+                takeover_script=ScriptTakeoverAgent, proprio=ProprioPolicyAgent)

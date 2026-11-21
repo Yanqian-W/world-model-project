@@ -132,12 +132,16 @@ class PolicyConfig:
     depth: int = 8
     heads: int = 8
     mlp: int = 2048
+    proprio_dim: int = 0
 
 
 class DFPolicy(nn.Module):
     """Tokens: `context` clean latent tokens, then `horizon` noisy action tokens.
 
     Action token i attends to every latent token and to action tokens <= i.
+    With proprio_dim > 0 the (z-scored) proprioception of the current frame is embedded and added to
+    the last latent token; the embedding starts at zero, so a policy initialized from a checkpoint
+    without it acts like that checkpoint. proprio_dim = 0 (default) is the released policy.
     """
 
     def __init__(self, cfg):
@@ -146,6 +150,10 @@ class DFPolicy(nn.Module):
         d, c, h = cfg.dim, cfg.context, cfg.horizon
         self.obs_in = nn.Sequential(nn.Linear(cfg.latent_dim, d), nn.GELU(), nn.Linear(d, d))
         self.act_in = nn.Linear(cfg.action_dim, d)
+        if cfg.proprio_dim:
+            self.prop_in = nn.Sequential(nn.Linear(cfg.proprio_dim, d), nn.GELU(), nn.Linear(d, d))
+            nn.init.zeros_(self.prop_in[-1].weight)
+            nn.init.zeros_(self.prop_in[-1].bias)
         self.pos = nn.Parameter(torch.randn(1, c+h, d)*.02)
         self.t_embed = nn.Sequential(nn.Linear(256, d), nn.SiLU(), nn.Linear(d, d))
         self.obs_cond = nn.Parameter(torch.zeros(1, 1, d))
@@ -159,10 +167,14 @@ class DFPolicy(nn.Module):
         q, k = torch.arange(c+h)[:, None], torch.arange(c+h)[None]
         self.register_buffer('mask', (k < c) | (k <= q), persistent=False)
 
-    def forward(self, z, x, t):
-        """z: (B, C, latent), x: noisy actions (B, h, action), t: (B, h) noise levels -> velocity (B, h, action)."""
+    def forward(self, z, x, t, proprio=None):
+        """z: (B, C, latent), x: noisy actions (B, h, action), t: (B, h) noise levels -> velocity (B, h, action).
+        proprio: (B, proprio_dim) of the current frame, required when cfg.proprio_dim > 0."""
         c, h = z.size(1), x.size(1)
-        tokens = torch.cat([self.obs_in(z), self.act_in(x)], 1)+self.pos[:, :c+h]
+        obs = self.obs_in(z)
+        if self.cfg.proprio_dim:
+            obs = torch.cat([obs[:, :-1], obs[:, -1:]+self.prop_in(proprio)[:, None]], 1)
+        tokens = torch.cat([obs, self.act_in(x)], 1)+self.pos[:, :c+h]
         cond = torch.cat([self.obs_cond.expand(len(z), c, -1), self.t_embed(timestep_embedding(t, 256))], 1)
         mask = self.mask[:c+h, :c+h]
         for block in self.blocks:
@@ -170,16 +182,16 @@ class DFPolicy(nn.Module):
         shift, scale = self.out_ada(cond[:, c:]).chunk(2, -1)
         return self.out(modulate(self.norm(tokens[:, c:]), shift, scale))
 
-    def loss(self, z, actions, mask, generator=None):
+    def loss(self, z, actions, mask, generator=None, proprio=None):
         """Diffusion-forcing flow-matching loss with independent per-token noise levels."""
         t = torch.rand(actions.shape[:2], device=actions.device, generator=generator)
         eps = torch.randn(actions.shape, device=actions.device, generator=generator)
         x = (1-t[..., None])*actions+t[..., None]*eps
-        err = (self(z, x, t).float()-(eps-actions)).square().mean(-1)
+        err = (self(z, x, t, proprio).float()-(eps-actions)).square().mean(-1)
         return (err*mask).sum()/mask.sum().clamp(min=1)
 
     @torch.no_grad()
-    def sample(self, z, steps=None, n_steps=10, lag=0, generator=None):
+    def sample(self, z, steps=None, n_steps=10, lag=0, generator=None, proprio=None):
         """Generate `steps` action blocks by Euler integration from t=1 (noise) to t=0 (data).
 
         lag=0: all tokens share one noise level at each step (full-sequence generation).
@@ -194,7 +206,7 @@ class DFPolicy(nn.Module):
             t_next = (1-(s+1-offset)/n_steps).clamp(0, 1)
             if not (t_now > t_next).any():
                 continue
-            v = self(z, x, t_now.expand(len(z), h)).float()
+            v = self(z, x, t_now.expand(len(z), h), proprio).float()
             x = x+(t_next-t_now)[None, :, None]*v
         return x
 

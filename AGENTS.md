@@ -18,11 +18,11 @@
 
 | 目录 | 内容 |
 |---|---|
-| `assignment/training/data/` | 数据采集、缓存、teacher（`teacher.py`）、事件标注（`signals.py`）、任务环境（`task.py`） |
-| `assignment/training/training/` | 世界模型（`jepa.py`）、策略（`policy.py`）、训练和微调脚本 |
-| `assignment/training/planning/` | planner（`agent.py`）、带重新定位和整段打分开关的 planner（`relocalize.py`，开关全关时与 baseline 相同）、官方评估（`evaluate.py`）、子目标生成（`goals.py`） |
+| `assignment/training/data/` | 数据采集、缓存、teacher（`teacher.py`）、事件标注（`signals.py`）、任务环境（`task.py`）、脚本示范采集（`collect_script.py`，标签是脚本的干净动作，同时记录 proprio） |
+| `assignment/training/training/` | 世界模型（`jepa.py`）、策略（`policy.py`，`proprio_dim` 默认为 0，即发布的策略）、训练和微调脚本；`finetune_policy.py` 从已有权重微调策略，可用脚本示范或原始缓存，可加 proprio 输入 |
+| `assignment/training/planning/` | planner（`agent.py`）、带重新定位和整段打分开关的 planner（`relocalize.py`，开关全关时与 baseline 相同）、官方评估（`evaluate.py`）、子目标生成（`goals.py`）、带 proprio 输入的无规划 agent（`proprio_agent.py`，只能用诊断脚本评估） |
 | `cube_pick/` | MuJoCo 仿真器 |
-| `scripts/test/` | 诊断工具：`diagnose_failures.py`（带事件记录和视频的评估）、`replay_subgoals.py`（离线复算子目标规则）、`compare_runs.py`（多次运行的同场景配对比较）、`diagnosis_agents.py` 和 `sim_branch.py`（切换实验已运行，见 Experiment 第 5 节；teacher 接管和脚本接管见第 8、9 节；仿真器打分实验尚未运行过） |
+| `scripts/test/` | 诊断工具：`diagnose_failures.py`（带事件记录和视频的评估）、`replay_subgoals.py`（离线复算子目标规则）、`compare_runs.py`（多次运行的同场景配对比较）、`attempt_outcomes.py`（每次抓取尝试的结果：放好、抬起后掉落、没抬起来）、`diagnosis_agents.py` 和 `sim_branch.py`（切换实验已运行，见 Experiment 第 5 节；teacher 接管和脚本接管见第 8、9 节；仿真器打分实验尚未运行过） |
 | `scripts/runpod/` | Pod 的开机初始化和环境安装脚本 |
 | `tests/` | 单元测试：`python -m unittest discover -s tests -v` |
 
@@ -64,8 +64,20 @@ source ~/.bashrc
 ```
 checkpoints/jepa/smwm-c3/model.pt                 世界模型（Stage 4 微调后，planner 用这个）
 checkpoints/policy/df-smwm-c1-sigma04/policy.pt   学生策略
+checkpoints/bc/step-050000.pt                     teacher
 dataset/goals/scripted-val300-every80/goals.npz   300 个验证场景的子目标
+dataset/derived/jepa-cache-4cube-20k/             原始示范的索引和动作块（6.2 GB，与下一项一起）
+dataset/derived/latents-smwm-c3/                  原始示范每一帧的 latent
 ```
+
+自己采集的数据也放在 `dataset/` 下，目录名带后缀 `-self-collected`，与从 Hugging Face 下载的数据区分：
+
+```
+dataset/script-demos-self-collected/train/episodes/<seed>.npz   脚本示范，训练划分（目标 3000 条；2026-11-21 只采了 16 条）
+dataset/script-demos-self-collected/val/episodes/<seed>.npz     脚本示范，验证划分（目标 300 条；已采 99 条）
+```
+
+采集可以断点续跑，已有的 episode 会跳过。
 
 按需下载（都在 Hugging Face 上，公开，不需要 token）：
 
@@ -125,6 +137,50 @@ python -m assignment.training.training.finetune_onpolicy \
 ```
 
 策略训练会把全部 latent 和动作放进显存，训练集和验证集各一份，估计共约 9 GB。在 4090 上的训练耗时还没有实测过。
+
+**用脚本示范微调策略**（Experiment 第 4.2 节第 3 步；4090 上进程数用 8）。三组按 `ft-script`、`ft-script-proprio`、`ft-original` 的顺序做，每组训练完马上评估；**`ft-script` 评估后如果没有明显提升，后两组就不跑了**。
+
+```bash
+demos=dataset/script-demos-self-collected
+init=checkpoints/policy/df-smwm-c1-sigma04/policy.pt
+d=outputs/diagnosis/<机器>/n100      # <机器>：4090 上用 pod，H200 上用 h200
+
+# 1. 采集：验证划分 300 条、训练划分 3000 条，可断点续跑
+python -m assignment.training.data.collect_script --out $demos/val --split val --scenes 300 --workers 8
+python -m assignment.training.data.collect_script --out $demos/train --split train --scenes 3000 --workers 8
+
+# 2. ft-script：脚本标签，只用图像 latent。默认 3 万步、学习率 1e-4
+python -m assignment.training.training.finetune_policy --init $init --out outputs/train/ft-script \
+  --data $demos/train --val-data $demos/val
+python scripts/test/diagnose_failures.py --policy outputs/train/ft-script/policy.pt \
+  --config '{"generate":16,"execute":1}' --scenes 100 --workers 8 --out $d/ft-script
+#    与发布策略的无规划结果比较，决定是否继续（见下面的说明）
+python scripts/test/compare_runs.py --baseline $d/nogoal --runs $d/ft-script
+python scripts/test/attempt_outcomes.py --runs $d/nogoal $d/ft-script
+
+# 3. ft-script-proprio：脚本标签，加 proprio 输入。评估要加 --variant proprio
+python -m assignment.training.training.finetune_policy --init $init --out outputs/train/ft-script-proprio \
+  --data $demos/train --val-data $demos/val --proprio
+python scripts/test/diagnose_failures.py --policy outputs/train/ft-script-proprio/policy.pt --variant proprio \
+  --config '{"generate":16,"execute":1}' --scenes 100 --workers 8 --out $d/ft-script-proprio
+
+# 4. ft-original：对照，用原数据微调同样步数，排除"多训练了一会儿"的影响
+python -m assignment.training.training.finetune_policy --init $init --out outputs/train/ft-original \
+  --cache dataset/derived/jepa-cache-4cube-20k --latents dataset/derived/latents-smwm-c3 --max-sigma 0.04
+python scripts/test/diagnose_failures.py --policy outputs/train/ft-original/policy.pt \
+  --config '{"generate":16,"execute":1}' --scenes 100 --workers 8 --out $d/ft-original
+
+# 5. 三组都做完后：以 ft-original 为对照做同场景配对，再统计每次抓取尝试的结果
+python scripts/test/compare_runs.py --baseline $d/ft-original --runs $d/ft-script $d/ft-script-proprio
+python scripts/test/attempt_outcomes.py --runs $d/ft-original $d/ft-script $d/ft-script-proprio
+```
+
+- **是否继续的判断**：`ft-script` 与发布策略的无规划结果比较，看平均峰值、放满 4 个的比例和每次抓取放好的比例。4090 上发布策略的结果在 `outputs/diagnosis/pod/n100/nogoal/`（平均峰值 1.13，放满 4 个 1%，每次抓取放好 34%）。先按第 6 节重跑 2–3 个场景：逐条一致就用上面的 `compare_runs.py` 配对，按 Experiment 第 1 节的标准判断是否显著；不一致就按汇总值比较并注明。没有明显提升就停下来向用户汇报，不跑后两组。
+- 同一台机器上评估的各组互相之间是同场景配对。
+- 长任务按第 7 节放到后台，日志放在 `outputs/train/<名字>/` 下。
+- 微调每 2500 步在验证集上算一次 loss，记在 `outputs/train/<名字>/train-log.jsonl` 的 `eval.val_loss` 里（第 0 步是微调前的值）。每 1 万步存一个权重 `step-0X0000.pt`，最后是 `policy.pt`。训练 loss 还在降而验证 loss 回升，说明脚本示范不够，需要加大 `--scenes` 继续采。
+- 耗时：4090 上估计采集共 1.5–2 小时、每组微调约 35 分钟、每组评估约 7.5 分钟，其中训练速度没有实测过。H200 上实测微调约 17–21 步/秒，仿真每步约 10 ms（4090 那台约 3.5 ms），所以 H200 上采集和评估反而更慢。
+- 三段代码都小规模试跑过：采集 16 个场景，微调 200–300 步（三种用法），带 proprio 的评估 2 个场景。完整规模的运行还没有做过。
 
 ## 6. 评估协议与已知情况
 
