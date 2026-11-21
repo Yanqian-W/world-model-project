@@ -38,13 +38,13 @@ def annotate(frames, goal_frames, goal_index, placed, events, seed):
     for i, frame in enumerate(frames):
         if by_frame.get(i):
             recent, recent_until = ' '.join(by_frame[i]), i+12
-        body = np.concatenate([frame, goal_frames[min(goal_index[i], len(goal_frames)-1)]], axis=0)
+        body = np.concatenate([frame, goal_frames[goal_index[i]]], axis=0)
         body = body.repeat(2, axis=0).repeat(2, axis=1)
         canvas = Image.new('RGB', (body.shape[1], body.shape[0]+32), (0, 0, 0))
         canvas.paste(Image.fromarray(body), (0, 32))
         draw = ImageDraw.Draw(canvas)
         step = i*STRIDE
-        draw.text((4, 2), f'scene {seed}  step {step}/{len(placed)}  stacked {int(placed[min(step, len(placed)-1)])}'
+        draw.text((4, 2), f'scene {seed}  step {step}/{len(placed)}  stacked {int(placed[step])}'
                           f'  subgoal {goal_index[i]+1}/{len(goal_frames)}', fill=(255, 255, 255))
         if i <= recent_until:
             draw.text((4, 17), recent, fill=(255, 220, 80))
@@ -116,16 +116,12 @@ def run_episode(job):
     control_steps = len(placed)
     selection = agent.end() if hasattr(agent, 'end') else {}
     # Simulator's own ending: withdraw the hand, then a 3 s hands-off check gives the verified count.
-    verified = None
     if sim.status == 'running':
         sim.stop('agent_stop')
-    try:
-        while sim.status == 'finalizing':
-            sim.finalize_step()
-            rows.append({k: sim.history[-1][k] for k in keys})
-        verified = int(sim.outcome()['scored_object_count'])
-    except RuntimeError as e:
-        print(f'scene {seed}: finalization failed: {e}', flush=True)
+    while sim.status == 'finalizing':
+        sim.finalize_step()
+        rows.append({k: sim.history[-1][k] for k in keys})
+    verified = int(sim.outcome()['scored_object_count'])
     truth = {k: np.stack([r[k] for r in rows]) for k in keys}
     found = label_events(truth, env.goal, env.half)
     env.close()
@@ -156,18 +152,17 @@ def summarize(results):
     n = len(results)
     peak = np.array([r['max_placed'] for r in results])
     final = np.array([r['final_count'] for r in results])
-    verified = np.array([r['verified_count'] if r['verified_count'] is not None else -1 for r in results])
-    ok = verified >= 0
-    lost = [r for r in results if r['verified_count'] is not None and r['verified_count'] < r['max_placed']]
+    verified = np.array([r['verified_count'] for r in results])
+    lost = [r for r in results if r['verified_count'] < r['max_placed']]
     return dict(
         episodes=n, mean_max_placed=float(peak.mean()), mean_final_count=float(final.mean()),
-        mean_verified_count=float(verified[ok].mean()) if ok.any() else None,
+        mean_verified_count=float(verified.mean()),
         reached={f'>={k}': float((peak >= k).mean()) for k in range(1, 5)},
         events_per_episode={e: round(float(np.mean([r['event_counts'].get(e, 0) for r in results])), 2)
                             for e in ('grasp_attempt', 'lift', 'regrasp', 'grasp_failure', 'drop', 'placement',
                                       'collapse', 'ground_fall')},
         final_below_peak=float((final < peak).mean()),
-        verified_below_peak=float((verified[ok] < peak[ok]).mean()) if ok.any() else None,
+        verified_below_peak=float((verified < peak).mean()),
         verified_below_peak_with_collapse=(float(np.mean([r['event_counts'].get('collapse', 0) > 0 or
                                                            r['collapse_in_withdrawal'] > 0 for r in lost]))
                                            if lost else None),

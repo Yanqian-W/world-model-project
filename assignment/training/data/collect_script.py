@@ -97,15 +97,15 @@ def record(job):
             break
     env.close()
     n = len(clean)//STRIDE          # frames that are followed by a complete block
-    placed = np.asarray(placed[:n*STRIDE] or [0])
+    if n == 0:
+        raise RuntimeError(f'scene {seed}: the controller stopped before the first block')
+    placed = np.asarray(placed[:n*STRIDE])
     peak = int(placed.max())
     meta = dict(scene_seed=int(seed), split=scene_split(seed), sigma=noise.sigma, noise=noise_text,
                 control_steps=n*STRIDE, frames=n, max_placed=peak,
                 stage_steps=[int(np.argmax(placed >= k))+1 for k in range(1, peak+1)],
                 phases=sorted(names, key=names.get), recoveries=sum(e['phase'] == 'recovery' for e in policy.events),
                 seconds=round(time.time()-start, 1))
-    if n == 0:
-        raise RuntimeError(f'scene {seed}: the controller stopped before the first block')
     block = lambda x, dtype: np.asarray(x[:n*STRIDE], dtype).reshape(n, STRIDE, -1)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix('.tmp.npz')

@@ -9,7 +9,8 @@ same box that follow it:
 
 With --after-takeover only the attempts that start at or after the takeover step of a takeover run
 (takeover_step in episodes/<seed>.npz) are counted; a box the student already holds at the takeover
-is not counted.
+is not counted. Every run given with --after-takeover must be a takeover run in which every episode
+reached its takeover; run the other runs without the flag.
 
   python scripts/test/attempt_outcomes.py --runs outputs/diagnosis/pod/n100/nogoal outputs/diagnosis/pod/n100/teacher
 """
@@ -50,12 +51,16 @@ def main():
     print('|---|---|---|---|---|---|---|')
     for run in args.runs:
         files = sorted((run/'episodes').glob('*.json'))
+        if not files:
+            raise FileNotFoundError(f'no episodes in {run}')
         found = []
         for f in files:
             start = 0
             if args.after_takeover:
                 with np.load(f.with_suffix('.npz')) as d:
-                    start = max(int(d['takeover_step']), 0) if 'takeover_step' in d.files else 0
+                    start = int(d['takeover_step'])
+                if start < 0:
+                    raise ValueError(f'{f}: the takeover never happened in this episode')
             found += attempts(json.loads(f.read_text()), start)
         count, n = Counter(found), max(1, len(found))
         print(f"| {run.name} | {len(files)} | {len(found)/max(1, len(files)):.2f} | {count['placed']/n:.0%} | "

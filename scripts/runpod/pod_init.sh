@@ -14,7 +14,7 @@ if ! grep -q 'MUJOCO_GL=egl' ~/.bashrc; then
   cat >> ~/.bashrc <<EOF
 # world-model-project (added by scripts/runpod/pod_init.sh)
 export MUJOCO_GL=egl PYOPENGL_PLATFORM=egl
-[ -f $repo/.venv/bin/activate ] && source $repo/.venv/bin/activate
+source $repo/.venv/bin/activate
 EOF
 fi
 echo "pod ready: libEGL.so.1 present, ~/.bashrc configured (open a new shell or: source ~/.bashrc)"

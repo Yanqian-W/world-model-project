@@ -45,7 +45,7 @@ class DiagnosticAgent(GoalPlanningAgent):
 
     def end(self):
         """Per-replan log as arrays (saved next to the episode's latents)."""
-        return {f'sel_{k}': np.stack([r[k] for r in self.records]) for k in self.records[0]} if self.records else {}
+        return {f'sel_{k}': np.stack([r[k] for r in self.records]) for k in self.records[0]}
 
     def choose(self, raw, goal, wm_distance, record):
         return int(wm_distance.argmin())
@@ -85,9 +85,9 @@ class SwitchAgent(DiagnosticAgent):
     """switch_steps maps a scene seed to the control step from which candidate 0 is always executed.
     Scenes that are not listed never switch and act like the baseline."""
 
-    def __init__(self, *args, switch_steps=None, **kwargs):
+    def __init__(self, *args, switch_steps, **kwargs):
         super().__init__(*args, **kwargs)
-        self.switch_steps = {int(k): int(v) for k, v in (switch_steps or {}).items()}
+        self.switch_steps = {int(k): int(v) for k, v in switch_steps.items()}
 
     def choose(self, raw, goal, wm_distance, record):
         if self.calls*STRIDE >= self.switch_steps.get(self.scene_seed, float('inf')):
@@ -116,7 +116,6 @@ class SimSelectionAgent(DiagnosticAgent):
         snap = sim_branch.snapshot(self.env.env)
         out = self.pool.map(sim_branch.branch, [(snap, chunk.reshape(-1, RAW_ACTION_DIM)) for chunk in raw], 1)
         true = (self._encode(np.stack([o['frame'] for o in out]))-goal).square().sum(-1)
-        true[torch.tensor([not o['ok'] for o in out], device=true.device)] = float('inf')
         record.update(sim_distance=true.cpu().numpy().astype(np.float32),
                       count_start=np.int8(out[0]['count_start']),
                       **{k: np.stack([o[k] for o in out]) for k in ('count', 'lifted', 'touched', 'ground')})
@@ -285,10 +284,8 @@ class _ScriptTakeover(_Takeover):
     def end(self):
         import json
         events = self.script.events if self.script is not None else []
-        clean = [{k: (v.tolist() if isinstance(v, np.ndarray) else v.item() if isinstance(v, np.generic) else v)
-                  for k, v in e.items()} for e in events]
         return dict(super().end(), script_stop=np.int32(self.script_stop),
-                    script_events=np.array(json.dumps(clean, default=str)))
+                    script_events=np.array(json.dumps(events, default=lambda v: v.tolist())))  # numpy values
 
 
 class ScriptTakeoverAgent(_ScriptTakeover, LatentPolicyAgent):

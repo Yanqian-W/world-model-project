@@ -9,6 +9,8 @@ Two data sources:
 
 The latent and action normalization of the initial checkpoint is kept, so the fine-tuned policy is a
 drop-in replacement for it. Checkpoints hold EMA weights and are written every --save-every steps.
+Every --eval-every steps the EMA weights are evaluated on a fixed batch of the validation set ('eval')
+and, with the same metrics, on a fixed batch of the training set ('eval_train').
 """
 import argparse
 import copy
@@ -153,6 +155,8 @@ def main():
     val_gen = torch.Generator(device)
     val_gen.manual_seed(1234)
     start = dict(step=0, eval=evaluate(ema, val, val_gen, args.proprio))
+    val_gen.manual_seed(1234)
+    start['eval_train'] = evaluate(ema, train, val_gen, args.proprio)
     print(json.dumps(dict(stage='start', train_anchors=len(train.anchors), val_anchors=len(val.anchors), **sizes,
                           parameters=info['parameters'], **start)), flush=True)
     log = open(args.out/'train-log.jsonl', 'a')
@@ -179,6 +183,9 @@ def main():
             if step % args.eval_every == 0 or step == args.steps:
                 val_gen.manual_seed(1234)
                 row['eval'] = evaluate(ema, val, val_gen, args.proprio)
+                # same metrics on a fixed batch of the training set, for an overfitting check on equal terms
+                val_gen.manual_seed(1234)
+                row['eval_train'] = evaluate(ema, train, val_gen, args.proprio)
                 print(json.dumps(row), flush=True)
             log.write(json.dumps(row)+'\n')
             log.flush()

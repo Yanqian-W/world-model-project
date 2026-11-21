@@ -53,19 +53,16 @@ def branch(job):
     sim.history.clear()
     sim.history.append(sim.privileged())
     n = len(actions)
-    out = dict(ok=True, frame=np.zeros((128, 256, 3), np.uint8), count=np.zeros(n, np.int8),
-               lifted=np.zeros(n, bool), touched=np.zeros(n, bool), ground=np.zeros(n, np.int8))
+    out = dict(count=np.zeros(n, np.int8), lifted=np.zeros(n, bool), touched=np.zeros(n, bool),
+               ground=np.zeros(n, np.int8))
     out['count_start'] = int(tower(sim.history[-1], env.goal, env.half)[0].sum())
-    try:
-        for t, action in enumerate(actions):
-            sim.step(action)
-            row = sim.history[-1]
-            members = structure(row, env.goal, env.half)[0]
-            out['count'][t] = tower(row, env.goal, env.half)[0].sum()
-            out['lifted'][t] = (row_lifted(row) & ~members).any()
-            out['touched'][t] = (row_hand_parts(row)[0] >= 2).any()
-            out['ground'][t] = (row['object_ground_contacts'] > 0).sum()
-        out['frame'] = np.concatenate(list(sim.render()), axis=1)
-    except RuntimeError:
-        out['ok'] = False
+    for t, action in enumerate(actions):
+        sim.step(action)
+        row = sim.history[-1]
+        members = structure(row, env.goal, env.half)[0]
+        out['count'][t] = tower(row, env.goal, env.half)[0].sum()
+        out['lifted'][t] = (row_lifted(row) & ~members).any()
+        out['touched'][t] = (row_hand_parts(row)[0] >= 2).any()
+        out['ground'][t] = (row['object_ground_contacts'] > 0).sum()
+    out['frame'] = np.concatenate(list(sim.render()), axis=1)
     return out

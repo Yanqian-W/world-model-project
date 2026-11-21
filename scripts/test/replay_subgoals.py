@@ -37,8 +37,7 @@ def replay(episode, goal_frames, init_frame, sub_steps, stage_steps, encode, tau
         while index < n-1 and ratio[t, index] < tau:
             index += 1
         replayed.append(index)
-    at = lambda t: int(placed[min(t*STRIDE, len(placed)-1)])  # noqa: E731
-    advances = [dict(step=t*STRIDE, passed=int(logged[t-1]), to=int(logged[t]), placed=at(t),
+    advances = [dict(step=t*STRIDE, passed=int(logged[t-1]), to=int(logged[t]), placed=int(placed[t*STRIDE]),
                      ref_placed_passed=int(ref_placed[logged[t-1]]))
                 for t in range(1, len(logged)) if logged[t] != logged[t-1]]
     last = int(logged[-1])
@@ -59,12 +58,11 @@ def main():
     p.add_argument('--goals', default='dataset/goals/scripted-val300-every80/goals.npz')
     p.add_argument('--tau', type=float, default=.25)
     args = p.parse_args()
-    device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    model, _ = load_model(args.world_model, device)
+    model, _ = load_model(args.world_model, 'cuda')
 
     @torch.no_grad()
     def encode(frames):
-        x = torch.from_numpy(np.ascontiguousarray(frames)).to(device)[:, None]
+        x = torch.from_numpy(np.ascontiguousarray(frames)).cuda()[:, None]
         return model.encode(x)[:, 0].float().cpu().numpy().astype(np.float64)
 
     out = {}

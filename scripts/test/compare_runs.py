@@ -19,7 +19,10 @@ EVENTS = ('grasp_attempt', 'lift', 'grasp_failure', 'drop', 'placement', 'collap
 
 
 def load(run):
-    return {r['scene_seed']: r for r in (json.loads(f.read_text()) for f in sorted((run/'episodes').glob('*.json')))}
+    files = sorted((run/'episodes').glob('*.json'))
+    if not files:
+        raise FileNotFoundError(f'no episodes in {run}')
+    return {r['scene_seed']: r for r in (json.loads(f.read_text()) for f in files)}
 
 
 def attempts(r, start=0):
