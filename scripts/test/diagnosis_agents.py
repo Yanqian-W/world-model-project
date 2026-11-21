@@ -9,6 +9,8 @@
   takeover          one-sample student policy (no planning) until a takeover point, then the
                     privileged teacher controls to the end of the episode
   takeover_planner  the same with the baseline planner (GoalPlanningAgent) as the student
+  takeover_script   as takeover, but the scripted reference controller (the one that produced the
+                    subgoal images) takes over instead of the teacher
 
 switch and sim sample the same 16 candidates per step as the baseline and log every replanning step.
 """
@@ -138,11 +140,18 @@ class _Takeover:
         self.teacher_path, self.stall, self.takeover_step, self.rehome = teacher, stall, takeover_step, rehome
 
     def begin(self, env, scene_seed):
-        from assignment.training.data.teacher import BCPolicy
-        self.env, self.calls = env, 0
-        self.teacher = BCPolicy(env.env, dict(checkpoint=self.teacher_path, execute=STRIDE))
+        self.env, self.scene_seed, self.calls = env, scene_seed, 0
+        self.make_expert(env.env)
         self.peak, self.progress, self.taken = 0, 0, None
         self.home, self.phase, self.rehoming, self.rehome_steps, self.held, self.targets_log = env.env.targets.copy(), 0, False, 0, False, []
+
+    def make_expert(self, sim):
+        from assignment.training.data.teacher import BCPolicy
+        self.teacher = BCPolicy(sim, dict(checkpoint=self.teacher_path, execute=STRIDE))
+
+    def expert_block(self, sim):
+        """The expert's actions for the next STRIDE control steps."""
+        return np.stack([self.teacher.action(sim, sim.elapsed_steps)[0] for _ in range(STRIDE)]).astype(np.float32)
 
     def end(self):
         step, placed = self.taken if self.taken is not None else (-1, -1)
@@ -190,7 +199,7 @@ class _Takeover:
         self.history = (self.history+[(z-self.z_mean)/self.z_std])[-self.policy.cfg.context:]   # latent log only
         if self.rehoming:
             return self._rehome_block(sim)
-        return np.stack([self.teacher.action(sim, sim.elapsed_steps)[0] for _ in range(STRIDE)]).astype(np.float32)
+        return self.expert_block(sim)
 
 
 class TeacherTakeoverAgent(_Takeover, LatentPolicyAgent):
@@ -201,5 +210,87 @@ class PlannerTakeoverAgent(_Takeover, GoalPlanningAgent):
     """Student: baseline planner."""
 
 
+class _LiveBlock:
+    """A block whose k-th action is computed when the episode loop reads it, i.e. from the simulator
+    state of that control step. The loop reads each of the STRIDE entries exactly once, in order."""
+
+    def __init__(self, action):
+        self.action = action
+
+    def __getitem__(self, k):
+        return self.action()
+
+
+class _ScriptTakeover(_Takeover):
+    """Mixin: as _Takeover, but the scripted reference controller takes over instead of the teacher.
+
+    The controller is ScriptedStackPolicy (nominal plan with recovery), the one that produced the
+    subgoal images. It is a feedback controller with internal phases that acts on the simulator state
+    of every control step, so its blocks are _LiveBlock. It is started at the takeover the way its own
+    recover() restarts it: boxes already in the stable structure are kept, boxes on the ground are left
+    out, the remaining boxes follow in the nominal order. A box that the student holds in the air at the
+    takeover goes first and the controller enters at its lift phase with that box, instead of opening
+    the hand. With takeover_step=0 this is the reference run of goals.py.
+
+    max_retries, max_object_retries: the controller's own limits (it stops when they are used up; the
+    hand then stays where it is).
+    """
+
+    def __init__(self, *args, max_retries=3, max_object_retries=2, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.retry_limits = dict(max_retries=max_retries, max_object_retries=max_object_retries)
+
+    def make_expert(self, sim):
+        self.script, self.script_stop = None, -1
+
+    def _start_script(self, sim):
+        from assignment.training.data.scripted import ScriptedStackPolicy
+        script = ScriptedStackPolicy(sim, 'nominal', self.scene_seed, recovery=True, **self.retry_limits)
+        truth = sim.privileged()
+        stable = sorted(sim.score()['object_indices'], key=lambda i: truth['object_bounds'][i, 1, 2])
+        rest = sorted((i for i in range(len(script.order))
+                       if i not in stable and truth['object_ground_contacts'][i] == 0), key=script.rank.get)
+        held = [int(i) for i in np.flatnonzero(row_lifted(sim.history[-1])) if i in rest]
+        if held:
+            rest.remove(held[0])
+            rest.insert(0, held[0])
+        script.order = [int(i) for i in stable+rest]
+        script.profiles.order = script.order.copy()
+        script.profiles.active_cycle = -1
+        script.cursor = len(stable)
+        if held:
+            script.select(sim)
+            if not script.done:
+                script.transition(sim, 'lift', reason='held_at_takeover')
+        return script
+
+    def _script_action(self):
+        sim = self.env.env
+        if self.script is None:
+            self.script = self._start_script(sim)
+        action = None if self.script_stop >= 0 else self.script.action(sim, sim.elapsed_steps)[0]
+        if action is None:
+            if self.script_stop < 0:
+                self.script_stop = sim.elapsed_steps
+            return np.zeros(RAW_ACTION_DIM, np.float32)
+        return action
+
+    def expert_block(self, sim):
+        return _LiveBlock(self._script_action)
+
+    def end(self):
+        import json
+        events = self.script.events if self.script is not None else []
+        clean = [{k: (v.tolist() if isinstance(v, np.ndarray) else v.item() if isinstance(v, np.generic) else v)
+                  for k, v in e.items()} for e in events]
+        return dict(super().end(), script_stop=np.int32(self.script_stop),
+                    script_events=np.array(json.dumps(clean, default=str)))
+
+
+class ScriptTakeoverAgent(_ScriptTakeover, LatentPolicyAgent):
+    """Student: one-sample policy without planning; expert: the scripted controller."""
+
+
 VARIANTS = dict(switch=SwitchAgent, sim=SimSelectionAgent, reloc=RelocalizingPlanningAgent,
-                takeover=TeacherTakeoverAgent, takeover_planner=PlannerTakeoverAgent)
+                takeover=TeacherTakeoverAgent, takeover_planner=PlannerTakeoverAgent,
+                takeover_script=ScriptTakeoverAgent)

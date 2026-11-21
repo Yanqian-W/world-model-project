@@ -12,7 +12,7 @@
 | [assignment/training/README.md](assignment/training/README.md) | 五个训练阶段的官方命令和 Hugging Face 产物 |
 | [assignment/planning/README.md](assignment/planning/README.md) | planner 接口（`reset`、`step`）和官方基准表 |
 | [docs/cn/Pipeline.md](docs/cn/Pipeline.md) | 各阶段模块的输入、输出、数据来源和 loss |
-| [docs/cn/Analysis.md](docs/cn/Analysis.md) | 官方结果、诊断结果、问题分析（F1–F11、H1–H4），以及**改进方向和建议顺序（第 7 节）**。选择任务前先读第 6、7 节 |
+| [docs/cn/Analysis.md](docs/cn/Analysis.md) | 官方结果、诊断结果、问题分析（F1–F14、H1–H4），以及**改进方向和建议顺序（第 7 节）**。选择任务前先读第 6、7 节 |
 | [docs/cn/Experiment.md](docs/cn/Experiment.md) | 对比实验记录：验证配置、baseline，以及每个实验相对 baseline 的配置变化、性能变化和结论 |
 | [docs/cn/Policy.md](docs/cn/Policy.md) | 策略算法层面的调研：改进方向、与本项目的关系、参考文献。实验结果不放这里 |
 
@@ -22,7 +22,7 @@
 | `assignment/training/training/` | 世界模型（`jepa.py`）、策略（`policy.py`）、训练和微调脚本 |
 | `assignment/training/planning/` | planner（`agent.py`）、带重新定位和整段打分开关的 planner（`relocalize.py`，开关全关时与 baseline 相同）、官方评估（`evaluate.py`）、子目标生成（`goals.py`） |
 | `cube_pick/` | MuJoCo 仿真器 |
-| `scripts/test/` | 诊断工具：`diagnose_failures.py`（带事件记录和视频的评估）、`replay_subgoals.py`（离线复算子目标规则）、`compare_runs.py`（多次运行的同场景配对比较）、`diagnosis_agents.py` 和 `sim_branch.py`（切换实验已运行，见 Experiment 第 5 节；仿真器打分实验尚未运行过） |
+| `scripts/test/` | 诊断工具：`diagnose_failures.py`（带事件记录和视频的评估）、`replay_subgoals.py`（离线复算子目标规则）、`compare_runs.py`（多次运行的同场景配对比较）、`diagnosis_agents.py` 和 `sim_branch.py`（切换实验已运行，见 Experiment 第 5 节；teacher 接管和脚本接管见第 8、9 节；仿真器打分实验尚未运行过） |
 | `scripts/runpod/` | Pod 的开机初始化和环境安装脚本 |
 | `tests/` | 单元测试：`python -m unittest discover -s tests -v` |
 
@@ -40,9 +40,9 @@
 |---|---|
 | 仓库 | `/workspace/world-model-project`，在 network volume 上，停机后保留 |
 | 容器盘 | `/` 下其余部分（apt 包、`~/.bashrc`、`~/.cache`），**停机后清空** |
-| GPU | 1 × RTX 4090，24 GB，原生 bf16 |
-| CPU | 配额约 **10 个 vCPU**（超线程）。`nproc` 和 `os.cpu_count()` 显示的 48 是宿主机核数，不能用来设进程数 |
-| 内存 | 上限约 43 GB |
+| GPU | 会更换，开机后用 `nvidia-smi` 确认。2026-11-21 起是 1 × H200，144 GB；此前是 1 × RTX 4090，24 GB。都原生支持 bf16 |
+| CPU | 配额看 `/sys/fs/cgroup/cpu.max`（第一个数除以第二个数）：H200 上约 **20 个 vCPU**，4090 上约 10 个。`nproc` 和 `os.cpu_count()` 显示的是宿主机核数，不能用来设进程数 |
+| 内存 | 上限看 `/sys/fs/cgroup/memory.max`：H200 上约 234 GB，4090 上约 43 GB |
 | 网络 | PyPI 很慢（约 1–2 MB/s），装包用 `uv`；Hugging Face 很快 |
 | 环境 | `.venv`：Python 3.12、torch 2.14.0+cu130、mujoco 3.13.0、numpy 2.5.3，与锁定版本一致 |
 
@@ -129,7 +129,8 @@ python -m assignment.training.training.finetune_onpolicy \
 ## 6. 评估协议与已知情况
 
 - **对比必须在同一环境里成对运行**，baseline 和新方法用相同的场景和 seed。同一个 Pod 上结果逐条可复现；但换了 GPU、精度或 torch 版本，逐条结果会变（与本机 GTX 1650 的结果相比，15 条里有 10 条不同）。本机的诊断结果（`outputs/diagnosis/goal-c16/`）不能和云端逐条比较。导师发布的逐条日志也不能：前 30 个场景里峰值相同的只有 7 条。
-- **baseline 不用每次重跑**。30 个场景 × seed 0 的 baseline（带事件记录）在 `outputs/diagnosis/pod/n30/goal-e1/`，与官方评估器在本 Pod 上的结果逐条一致，新实验直接和它配对，用 `scripts/test/compare_runs.py --baseline outputs/diagnosis/pod/n30/goal-e1 --runs <新运行>`。100 个场景的 baseline 在 `outputs/diagnosis/pod/n100/goal-e1/`（前 30 条与 n30 相同）。无规划（单采样）策略的 100 个场景在 `outputs/diagnosis/pod/n100/nogoal/`（平均峰值 1.13），评估重训的策略时用它配对。Pod 重启或换机器后，先重跑 2–3 个场景核对放置时刻一致，再继续复用。扩大到 100 或 300 个场景时，在同一个输出目录上加大 `--scenes`，已完成的 episode 会跳过。
+- **baseline 不用每次重跑**。30 个场景 × seed 0 的 baseline（带事件记录）在 `outputs/diagnosis/pod/n30/goal-e1/`，与官方评估器在 4090 Pod 上的结果逐条一致，新实验直接和它配对，用 `scripts/test/compare_runs.py --baseline outputs/diagnosis/pod/n30/goal-e1 --runs <新运行>`。100 个场景的 baseline 在 `outputs/diagnosis/pod/n100/goal-e1/`（前 30 条与 n30 相同）。无规划（单采样）策略的 100 个场景在 `outputs/diagnosis/pod/n100/nogoal/`（平均峰值 1.13），评估重训的策略时用它配对。扩大到 100 或 300 个场景时，在同一个输出目录上加大 `--scenes`，已完成的 episode 会跳过。
+- **换 GPU 后，已经写进 Experiment.md 的结果不用重跑**（用户 2026-11-21 定）。换卡后逐条结果会变，但汇总值相差不大：无规划策略 100 个场景的平均峰值，4090 上是 1.13，H200 上是 1.17。新实验直接与文档里已有的汇总值比较；这种比较不是同场景配对，写结论时要注明。Pod 重启后先重跑 2–3 个场景看放置时刻是否与已有结果一致：一致就继续逐条配对，不一致就按汇总值比较。`outputs/diagnosis/pod/` 下是 4090 的结果，H200 的结果在 `outputs/diagnosis/h200/`（无规划的 100 个场景在 `outputs/diagnosis/h200/n100/nogoal/`）。
 - **分级评估**（详见 Analysis 7.4）：
 
   | 阶段 | 规模 | 耗时 | 配对差的标准误 |
@@ -152,11 +153,10 @@ python -m assignment.training.training.finetune_onpolicy \
 ## 8. Git
 
 - 远程 `origin` 是 `https://github.com/Yanqian-W/world-model-project`（私有），分支是 `main`。
-- **可以提交（commit）；推送（push）之前先征得用户同意。**
-- 提交前确认仓库内已设置 `git config user.name` 和 `user.email`。没有设置就请用户设置，不要自己编造身份。
-- 推送用 HTTPS 和 fine-grained token。agent 无法输入 token，所以由用户推送，或者请用户先配置好凭据。
-- 不要提交：`outputs/`、`dataset/`、`checkpoints/`、`.venv/`（都已被忽略），以及任何 token、密钥或凭据。
-- commit message 用英文，写清楚改了什么，与现有提交风格一致。提交前跑相关的测试，或做一次最小规模的运行验证。
+- **提交（commit）和推送（push）都由用户来做，agent 不运行 `git commit`、`git push`。** 改动留在工作区，做完后告诉用户改了哪些文件；用户要求时可以替他拟 commit message。
+- 交给用户提交之前，跑相关的测试，或做一次最小规模的运行验证。
+- 不应进入提交的内容：`outputs/`、`dataset/`、`checkpoints/`、`.venv/`（都已被忽略），以及任何 token、密钥或凭据。
+- 拟 commit message 时用英文，写清楚改了什么，与现有提交风格一致。
 
 ## 9. 已知问题
 
