@@ -28,7 +28,8 @@ _agent = {}
 
 
 def annotate(frames, goal_frames, goal_index, placed, events, seed):
-    """Upscale 2x, stack the active subgoal below, and draw a status bar."""
+    """Upscale 2x, stack the active subgoal below, and draw a status bar.
+    goal_frames is None for agents that do not plan: they never see a subgoal, so none is drawn."""
     from PIL import Image, ImageDraw
     from assignment.training.data.cache import STRIDE
     by_frame = defaultdict(list)
@@ -38,14 +39,15 @@ def annotate(frames, goal_frames, goal_index, placed, events, seed):
     for i, frame in enumerate(frames):
         if by_frame.get(i):
             recent, recent_until = ' '.join(by_frame[i]), i+12
-        body = np.concatenate([frame, goal_frames[goal_index[i]]], axis=0)
+        body = frame if goal_frames is None else np.concatenate([frame, goal_frames[goal_index[i]]], axis=0)
         body = body.repeat(2, axis=0).repeat(2, axis=1)
         canvas = Image.new('RGB', (body.shape[1], body.shape[0]+32), (0, 0, 0))
         canvas.paste(Image.fromarray(body), (0, 32))
         draw = ImageDraw.Draw(canvas)
         step = i*STRIDE
-        draw.text((4, 2), f'scene {seed}  step {step}/{len(placed)}  stacked {int(placed[step])}'
-                          f'  subgoal {goal_index[i]+1}/{len(goal_frames)}', fill=(255, 255, 255))
+        goal = 'no subgoal (no planning)' if goal_frames is None else f'subgoal {goal_index[i]+1}/{len(goal_frames)}'
+        draw.text((4, 2), f'scene {seed}  step {step}/{len(placed)}  stacked {int(placed[step])}  {goal}',
+                  fill=(255, 255, 255))
         if i <= recent_until:
             draw.text((4, 17), recent, fill=(255, 220, 80))
         out.append(np.asarray(canvas))
@@ -142,7 +144,7 @@ def run_episode(job):
                         placed=placed.astype(np.int8), goal_index=np.asarray(goal_index, np.int16), **selection)
     import imageio.v2 as imageio
     (out/'videos').mkdir(parents=True, exist_ok=True)
-    imageio.mimwrite(out/'videos'/f's{seed}.mp4', annotate(frames, goal_frames, goal_index, placed, found, seed),
+    imageio.mimwrite(out/'videos'/f's{seed}.mp4', annotate(frames, goal_frames if planning else None, goal_index, placed, found, seed),
                      fps=10, macro_block_size=None, quality=7)
     result_path.write_text(json.dumps(result))
     return result

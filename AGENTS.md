@@ -15,6 +15,7 @@
 | [docs/cn/Analysis.md](docs/cn/Analysis.md) | 官方结果、诊断结果、问题分析（F1–F14、H1–H4），以及**改进方向和建议顺序（第 7 节）**。选择任务前先读第 6、7 节 |
 | [docs/cn/Experiment.md](docs/cn/Experiment.md) | 对比实验记录：验证配置、baseline，以及每个实验相对 baseline 的配置变化、性能变化和结论 |
 | [docs/cn/Policy.md](docs/cn/Policy.md) | 策略算法层面的调研：改进方向、与本项目的关系、参考文献。实验结果不放这里 |
+| [docs/cn/Handoff.md](docs/cn/Handoff.md) | 2026-11-21 的交接：背景、进度、开工前要问用户的事、建议的下一步（以脚本为专家的 DAgger）和两个算法改进点。接手时先读它 |
 
 | 目录 | 内容 |
 |---|---|
@@ -22,7 +23,8 @@
 | `assignment/training/training/` | 世界模型（`jepa.py`）、策略（`policy.py`，`proprio_dim` 默认为 0，即发布的策略）、训练和微调脚本；`finetune_policy.py` 从已有权重微调策略，可用脚本示范或原始缓存，可加 proprio 输入 |
 | `assignment/training/planning/` | planner（`agent.py`）、带重新定位和整段打分开关的 planner（`relocalize.py`，开关全关时与 baseline 相同）、官方评估（`evaluate.py`）、子目标生成（`goals.py`）、带 proprio 输入的无规划 agent（`proprio_agent.py`，只能用诊断脚本评估） |
 | `cube_pick/` | MuJoCo 仿真器 |
-| `scripts/test/` | 诊断工具：`diagnose_failures.py`（带事件记录和视频的评估）、`replay_subgoals.py`（离线复算子目标规则）、`compare_runs.py`（多次运行的同场景配对比较）、`attempt_outcomes.py`（每次抓取尝试的结果：放好、抬起后掉落、没抬起来）、`diagnosis_agents.py` 和 `sim_branch.py`（切换实验已运行，见 Experiment 第 5 节；teacher 接管和脚本接管见第 8、9 节；仿真器打分实验尚未运行过） |
+| `scripts/test/` | 诊断工具：`diagnose_failures.py`（带事件记录和视频的评估）、`replay_subgoals.py`（离线复算子目标规则）、`compare_runs.py`（多次运行的同场景配对比较）、`attempt_outcomes.py`（每次抓取尝试的结果：放好、抬起后掉落、没抬起来；`--by-script-order` 按是否抓脚本计划的下一个箱子分组）、`demo_offline_error.py`（策略在脚本示范上的离线预测误差，按脚本阶段分组，Analysis F17）、`demo_coverage.py`（评估运行的每一帧离脚本示范有多远，以及抓取结果和它的关系，Analysis F18）、`diagnosis_agents.py` 和 `sim_branch.py`（切换实验已运行，见 Experiment 第 5 节；teacher 接管和脚本接管见第 8、9 节；仿真器打分实验尚未运行过） |
+| `scripts/` | 课程原有的入口脚本，以及以后会反复用的工具：`replay_demos.py`（回放自采的脚本示范，核对与记录是否一致，并录带标注的视频）。为某个实验或诊断写的脚本放 `scripts/test/` |
 | `scripts/runpod/` | Pod 的开机初始化和环境安装脚本 |
 | `tests/` | 单元测试：`python -m unittest discover -s tests -v` |
 
@@ -74,8 +76,8 @@ dataset/derived/latents-smwm-c3/                  原始示范每一帧的 laten
 自己采集的数据也放在 `dataset/` 下，目录名带后缀 `-self-collected`，与从 Hugging Face 下载的数据区分：
 
 ```
-dataset/script-demos-self-collected/train/episodes/<seed>.npz   脚本示范，训练划分（目标 3000 条；2026-11-21 只采了 16 条）
-dataset/script-demos-self-collected/val/episodes/<seed>.npz     脚本示范，验证划分（目标 300 条；已采 99 条）
+dataset/script-demos-self-collected/train/episodes/<seed>.npz   脚本示范，训练划分（3000 条，2026-11-21 采完，1.2 GB）
+dataset/script-demos-self-collected/val/episodes/<seed>.npz     脚本示范，验证划分（300 条，2026-11-21 采完）
 ```
 
 采集可以断点续跑，已有的 episode 会跳过。
@@ -180,13 +182,13 @@ python scripts/test/attempt_outcomes.py --runs $d/ft-original $d/ft-script $d/ft
 - 同一台机器上评估的各组互相之间是同场景配对。
 - 长任务按第 7 节放到后台，日志放在 `outputs/train/<名字>/` 下。
 - 微调每 2500 步用 EMA 权重在验证集的固定 batch 上算一次 loss 和动作 MSE，记在 `outputs/train/<名字>/train-log.jsonl` 的 `eval` 里（第 0 步是微调前的值）；同样的量在训练集的固定 batch 上也算一次，记在 `eval_train` 里，两者口径相同。每行的 `loss` 是在线权重在随机 batch 上的值，不要拿它和 `eval` 比。每 1 万步存一个权重 `step-0X0000.pt`，最后是 `policy.pt`。`eval_train.val_loss` 还在降而 `eval.val_loss` 回升，说明脚本示范不够，需要加大 `--scenes` 继续采。
-- 耗时：4090 上估计采集共 1.5–2 小时、每组微调约 35 分钟、每组评估约 7.5 分钟，其中训练速度没有实测过。H200 上实测微调约 17–21 步/秒，仿真每步约 10 ms（4090 那台约 3.5 ms），所以 H200 上采集和评估反而更慢。
-- 三段代码都小规模试跑过：采集 16 个场景，微调 200–300 步（三种用法），带 proprio 的评估 2 个场景。完整规模的运行还没有做过。
+- 耗时：4090 上实测，采集时 8 个进程每条约 10 s，3300 条约 75 分钟（不含卡住的时间，见第 9 节），每个进程占约 2–3 GB 显存，所以采集时不能同时训练；微调 16.2 步/秒，3 万步约 31 分钟，显存约 7.4 GB；100 个场景的无规划评估约 7.5 分钟。H200 上实测微调约 17–21 步/秒，仿真每步约 10 ms（4090 那台约 3.5 ms），所以 H200 上采集和评估反而更慢。
+- 已按完整规模跑过的：采集（3300 条），`ft-script` 和 `ft-script-proprio` 的微调与评估（Experiment 实验 F，都没有明显提升）。用原数据的对照 `ft-original` 只做过小规模试跑（微调 200–300 步）。
 
 ## 6. 评估协议与已知情况
 
 - **对比必须在同一环境里成对运行**，baseline 和新方法用相同的场景和 seed。同一个 Pod 上结果逐条可复现；但换了 GPU、精度或 torch 版本，逐条结果会变（与本机 GTX 1650 的结果相比，15 条里有 10 条不同）。本机的诊断结果（`outputs/diagnosis/goal-c16/`）不能和云端逐条比较。导师发布的逐条日志也不能：前 30 个场景里峰值相同的只有 7 条。
-- **baseline 不用每次重跑**。30 个场景 × seed 0 的 baseline（带事件记录）在 `outputs/diagnosis/pod/n30/goal-e1/`，与官方评估器在 4090 Pod 上的结果逐条一致，新实验直接和它配对，用 `scripts/test/compare_runs.py --baseline outputs/diagnosis/pod/n30/goal-e1 --runs <新运行>`。100 个场景的 baseline 在 `outputs/diagnosis/pod/n100/goal-e1/`（前 30 条与 n30 相同）。无规划（单采样）策略的 100 个场景在 `outputs/diagnosis/pod/n100/nogoal/`（平均峰值 1.13），评估重训的策略时用它配对。扩大到 100 或 300 个场景时，在同一个输出目录上加大 `--scenes`，已完成的 episode 会跳过。
+- **baseline 不用每次重跑**。30 个场景 × seed 0 的 baseline（带事件记录）在 `outputs/diagnosis/pod/n30/goal-e1/`，与官方评估器在 4090 Pod 上的结果逐条一致，新实验直接和它配对，用 `scripts/test/compare_runs.py --baseline outputs/diagnosis/pod/n30/goal-e1 --runs <新运行>`。100 个场景的 baseline 在 `outputs/diagnosis/pod/n100/goal-e1/`（前 30 条与 n30 相同）。无规划（单采样）策略的 100 个场景在 `outputs/diagnosis/pod/n100/nogoal/`（平均峰值 1.13），评估重训的策略时用它配对；脚本示范微调后的策略（实验 F）在 `outputs/train/ft-script/policy.pt` 和 `outputs/train/ft-script-proprio/policy.pt`，它们的 100 个场景在 `outputs/diagnosis/pod/n100/ft-script/`（平均峰值 1.30）和 `outputs/diagnosis/pod/n100/ft-script-proprio/`（1.29，评估要加 `--variant proprio`）。扩大到 100 或 300 个场景时，在同一个输出目录上加大 `--scenes`，已完成的 episode 会跳过。
 - **换 GPU 后，已经写进 Experiment.md 的结果不用重跑**（用户 2026-11-21 定）。换卡后逐条结果会变，但汇总值相差不大：无规划策略 100 个场景的平均峰值，4090 上是 1.13，H200 上是 1.17。新实验直接与文档里已有的汇总值比较；这种比较不是同场景配对，写结论时要注明。Pod 重启后先重跑 2–3 个场景看放置时刻是否与已有结果一致：一致就继续逐条配对，不一致就按汇总值比较。`outputs/diagnosis/pod/` 下是 4090 的结果，H200 的结果在 `outputs/diagnosis/h200/`（无规划的 100 个场景在 `outputs/diagnosis/h200/n100/nogoal/`）。
 - **分级评估**（详见 Analysis 7.4）：
 
@@ -220,5 +222,5 @@ python scripts/test/attempt_outcomes.py --runs $d/ft-original $d/ft-script $d/ft
 - `scripts/test/replay_subgoals.py` 用 fp32 编码子目标，而 Pod 上的 planner 用 bf16，所以复算的下标和运行记录有极少数帧不一致（一致率 ≥ 99.7%）。需要完全一致时，给脚本加精度选项，让它和运行时一致。
 - `diagnose_failures.py --precision fp32` 只用于不支持 bf16 的 GPU，在 4090 上保持默认。
 - 实际放置数（`info['placed']`）不包含正被手接触的箱子，所以手扶着塔时计数会暂时下降。
-- 脚本示范采集时 worker 可能卡住：2026-11-21 在 4090 上采验证划分时，一个 worker 在场景 601126 上跑了 11 分钟以上（主线程 100% CPU，GPU 空闲），同一场景在新进程里 30 s 内就跑完，原因没有查明。正常情况下每条约 10 s；某个 worker 长时间占满一个核而 episode 数不增加时，按 PID 停掉它（进程池会报错退出），再用同一条命令续跑。
+- 脚本示范采集时 worker 偶尔会卡住：2026-11-21 在 4090 上采约 2500 条时出现两次（场景 601126、600189）。卡住的 worker 主线程占满一个核、不再写文件；同一场景在新进程里 15–30 s 就采完，所以问题不在场景，而在 worker 跑过很多条之后的进程状态，原因没有查明。`pool.map` 按顺序返回，所以卡住后日志里的 `done` 不再前进，文件数却照常增加。找卡住的 worker：比较各 worker 一分钟内 `/proc/<pid>/io` 里 `wchar` 的增量，为 0 的就是。容器没有 `SYS_PTRACE`，py-spy 附加不上；要看调用栈，启动采集时设 `PYTHONFAULTHANDLER=1`，卡住后 `kill -ABRT <pid>`，调用栈会打进采集日志。停掉后用同一条命令续跑。
 - 同一 Pod 上的逐条复现不是绝对的：场景 100804 在两次运行里都在分叉点之前出现了 float16 最低位级别的差异并走向不同轨迹；其余约 400 条同前缀比较都逐帧相同。配对比较的统计结论不受影响。
