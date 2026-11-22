@@ -246,31 +246,11 @@ class _ScriptTakeover(_Takeover):
     def make_expert(self, sim):
         self.script, self.script_stop = None, -1
 
-    def _start_script(self, sim):
-        from assignment.training.data.scripted import ScriptedStackPolicy
-        script = ScriptedStackPolicy(sim, 'nominal', self.scene_seed, recovery=True, **self.retry_limits)
-        truth = sim.privileged()
-        stable = sorted(sim.score()['object_indices'], key=lambda i: truth['object_bounds'][i, 1, 2])
-        rest = sorted((i for i in range(len(script.order))
-                       if i not in stable and truth['object_ground_contacts'][i] == 0), key=script.rank.get)
-        held = [int(i) for i in np.flatnonzero(row_lifted(sim.history[-1])) if i in rest]
-        if held:
-            rest.remove(held[0])
-            rest.insert(0, held[0])
-        script.order = [int(i) for i in stable+rest]
-        script.profiles.order = script.order.copy()
-        script.profiles.active_cycle = -1
-        script.cursor = len(stable)
-        if held:
-            script.select(sim)
-            if not script.done:
-                script.transition(sim, 'lift', reason='held_at_takeover')
-        return script
-
     def _script_action(self):
+        from assignment.training.data.scripted import resume_script
         sim = self.env.env
         if self.script is None:
-            self.script = self._start_script(sim)
+            self.script = resume_script(sim, self.scene_seed, **self.retry_limits)
         action = None if self.script_stop >= 0 else self.script.action(sim, sim.elapsed_steps)[0]
         if action is None:
             if self.script_stop < 0:

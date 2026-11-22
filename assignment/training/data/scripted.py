@@ -8,6 +8,7 @@ from collections import Counter
 
 import numpy as np
 
+from assignment.training.data.signals import row_lifted
 from cube_pick.varied_boxes import VariedBoxController
 
 VARIATION = dict(speed=(.75, 1.25), grasp_offset_m=.004, extra_clearance_m=(0., .04), place_offset_m=.004)
@@ -87,3 +88,66 @@ class ScriptedStackPolicy(VariedBoxController):
         if action is not None and self.variation:
             action[:3] = np.clip(action[:3]*self.variation['speed'], -1, 1)
         return action, label
+
+
+def reset_height(env):
+    """Height the wrist is reset to at the start of an episode (as in the env's reset())."""
+    return float(env.wrist_for_cube([env.config.cube_x, env.config.cube_y, .17])[2])
+
+
+def resume_script(env, seed, max_retries=3, max_object_retries=2, commit_radius=None, grasps=None):
+    """ScriptedStackPolicy (nominal plan with recovery) started from the current state of `env`.
+
+    It is started the way its own recover() restarts it: boxes already in the stable structure are kept,
+    boxes on the ground are left out, the remaining boxes follow in the nominal order. A box that is held
+    in the air goes first and the controller enters at its lift phase with that box, instead of opening
+    the hand. The stable structure is read from env.history (the last 31 control steps), so a restored
+    state needs its history restored too. With nothing left to do, the first action() returns None.
+
+    commit_radius (m), with grasps = box_grasps(env, seed): with no box held and the wrist below the height it
+    is reset to (by more than the clear phase's 3 mm tolerance), the remaining box whose grasp pose is
+    horizontally nearest to the wrist goes first when it is within this distance, and the controller enters at
+    that box's descend phase. So it continues a descent that is under way instead of rising and going to the
+    next box of its plan. At or above the reset height it follows its plan as it does in its own
+    demonstrations, where every episode starts with the hand over a box that is usually not the first of the
+    plan. None: never.
+    """
+    script = ScriptedStackPolicy(env, 'nominal', seed, recovery=True, max_retries=max_retries,
+                                 max_object_retries=max_object_retries)
+    truth = env.privileged()
+    stable = sorted(env.score()['object_indices'], key=lambda i: truth['object_bounds'][i, 1, 2])
+    rest = sorted((i for i in range(len(script.order))
+                   if i not in stable and truth['object_ground_contacts'][i] == 0), key=script.rank.get)
+    held = [int(i) for i in np.flatnonzero(row_lifted(env.history[-1])) if i in rest]
+    first, enter = (held[0], dict(phase='lift', reason='held_at_takeover')) if held else (None, None)
+    wrist = env.data.qpos[env.qids[:3]]
+    if not held and rest and commit_radius is not None and wrist[2] < reset_height(env)-.003:
+        near = {i: float(np.linalg.norm(truth['object_pose'][i, :2]-grasps[i][0][:2]-wrist[:2])) for i in rest}
+        box = min(near, key=near.get)
+        if near[box] < commit_radius:
+            first, enter = box, dict(phase='descend', reason='committed_at_takeover', distance_m=near[box])
+    if first is not None:
+        rest.remove(first)
+        rest.insert(0, first)
+    script.order = [int(i) for i in stable+rest]
+    script.profiles.order = script.order.copy()
+    script.profiles.active_cycle = -1
+    script.cursor = len(stable)
+    if first is not None:
+        script.select(env)
+        if not script.done:
+            script.transition(env, **enter)
+    return script
+
+
+def box_grasps(env, seed):
+    """Per box index: (wrist offset of the grasp centre, open finger pose, closed finger pose) of the scripted
+    controller. The controller grasps box i with the wrist at (box position - offset)."""
+    out = {}
+    for box in range(len(env.config.objects)):
+        script = ScriptedStackPolicy(env, 'nominal', seed, recovery=True)
+        script.order = [box]+[i for i in script.order if i != box]
+        script.profiles.order = script.order.copy()
+        script.select(env)
+        out[box] = (env.rotation@script.center, script.open.copy(), script.closed.copy())
+    return out

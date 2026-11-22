@@ -19,12 +19,12 @@
 
 | 目录 | 内容 |
 |---|---|
-| `assignment/training/data/` | 数据采集、缓存、teacher（`teacher.py`）、事件标注（`signals.py`）、任务环境（`task.py`）、脚本示范采集（`collect_script.py`，标签是脚本的干净动作，同时记录 proprio） |
-| `assignment/training/training/` | 世界模型（`jepa.py`）、策略（`policy.py`，`proprio_dim` 默认为 0，即发布的策略）、训练和微调脚本；`finetune_policy.py` 从已有权重微调策略，可用脚本示范或原始缓存，可加 proprio 输入 |
+| `assignment/training/data/` | 数据采集、缓存、teacher（`teacher.py`）、事件标注（`signals.py`）、任务环境（`task.py`）、脚本示范采集（`collect_script.py`，标签是脚本的干净动作，同时记录 proprio）、DAgger 采集（`collect_dagger.py`：学生闭环运行，脚本接管并在它到达的状态上打标签）、对已采的 DAgger 数据重打标签（`relabel_dagger.py` 用改过的脚本专家，`label_teacher.py` 用 teacher）；`scripted.py` 的 `resume_script` 从任意状态启动脚本，DAgger 采集和脚本接管的诊断都用它 |
+| `assignment/training/training/` | 世界模型（`jepa.py`）、策略（`policy.py`，`proprio_dim` 默认为 0，即发布的策略）、训练和微调脚本；`finetune_policy.py` 从已有权重微调策略，可用脚本示范或原始缓存，可加 proprio 输入；`finetune_dagger.py` 是 DAgger 微调的独立入口，每个 batch 按固定比例混合脚本示范和 DAgger 数据，只支持只看图像的策略 |
 | `assignment/training/planning/` | planner（`agent.py`）、带重新定位和整段打分开关的 planner（`relocalize.py`，开关全关时与 baseline 相同）、官方评估（`evaluate.py`）、子目标生成（`goals.py`）、带 proprio 输入的无规划 agent（`proprio_agent.py`，只能用诊断脚本评估） |
 | `cube_pick/` | MuJoCo 仿真器 |
 | `scripts/test/` | 诊断工具：`diagnose_failures.py`（带事件记录和视频的评估）、`replay_subgoals.py`（离线复算子目标规则）、`compare_runs.py`（多次运行的同场景配对比较）、`attempt_outcomes.py`（每次抓取尝试的结果：放好、抬起后掉落、没抬起来；`--by-script-order` 按是否抓脚本计划的下一个箱子分组）、`demo_offline_error.py`（策略在脚本示范上的离线预测误差，按脚本阶段分组，Analysis F17）、`demo_coverage.py`（评估运行的每一帧离脚本示范有多远，以及抓取结果和它的关系，Analysis F18）、`diagnosis_agents.py` 和 `sim_branch.py`（切换实验已运行，见 Experiment 第 5 节；teacher 接管和脚本接管见第 8、9 节；仿真器打分实验尚未运行过） |
-| `scripts/` | 课程原有的入口脚本，以及以后会反复用的工具：`replay_demos.py`（回放自采的脚本示范，核对与记录是否一致，并录带标注的视频）。为某个实验或诊断写的脚本放 `scripts/test/` |
+| `scripts/` | 课程原有的入口脚本，以及以后会反复用的工具：`replay_demos.py`（回放自采的脚本示范，核对与记录是否一致，并录带标注的视频）、`replay_dagger.py`（同样回放 DAgger 数据，另外核对标签并录下标签执行出来的片段）。为某个实验或诊断写的脚本放 `scripts/test/` |
 | `scripts/runpod/` | Pod 的开机初始化和环境安装脚本 |
 | `tests/` | 单元测试：`python -m unittest discover -s tests -v` |
 
@@ -33,6 +33,7 @@
 - **用中文回复用户**，包括简短的进度通知。仓库里的文档也用中文；代码、命令、标识符保持原样。
 - **新的分析口径先和用户确认**。不要自行发明分类、阈值或标签，然后写进脚本、输出或视频。优先使用仓库已有的信号，例如 `signals.events`。
 - **不破坏基线复现**。新的 planner 或策略做成新类、新参数或新脚本，保证官方命令仍能复现基线结果。
+- **不同的训练流程用各自的入口文件**（用户 2026-11-22 定）。DAgger 微调是 `finetune_dagger.py`，标准微调 `finetune_policy.py` 不为它改动；要复用的类和函数从已有文件导入。
 - **代码保持简洁，错误优先暴露**。不写防御性代码和 fallback：不用 `try/except` 吞掉异常或换成默认结果；不用 `x or 默认值` 这类写法掩盖本应存在的输入；不自动退回 CPU 或别的配置；不对不会越界的下标做截断。出了问题就让它直接报错，再去修根因。输入不对时显式 `raise`（例如目录里没有 episode）是应该的。可以保留的分支只有两种：断点续跑时跳过已完成的项；语义上本来就可能为空或不发生的情况（例如没有触发接管的 episode），这种要在 docstring 里写明。
 - **结论要注明样本量，以及是否成对比较**。15–30 条 episode 的结果只能说明现象存在，不能当作比例的精确估计。
 - 不确定、或有代价的操作（下载上百 GB 数据、长时间占用 GPU、删除文件）先问用户。
@@ -43,9 +44,9 @@
 |---|---|
 | 仓库 | `/workspace/world-model-project`，在 network volume 上，停机后保留 |
 | 容器盘 | `/` 下其余部分（apt 包、`~/.bashrc`、`~/.cache`），**停机后清空** |
-| GPU | 会更换，开机后用 `nvidia-smi` 确认。2026-11-21 起是 1 × H200，144 GB；此前是 1 × RTX 4090，24 GB。都原生支持 bf16 |
-| CPU | 配额看 `/sys/fs/cgroup/cpu.max`（第一个数除以第二个数）：H200 上约 **20 个 vCPU**，4090 上约 10 个。`nproc` 和 `os.cpu_count()` 显示的是宿主机核数，不能用来设进程数 |
-| 内存 | 上限看 `/sys/fs/cgroup/memory.max`：H200 上约 234 GB，4090 上约 43 GB |
+| GPU | 会更换，开机后用 `nvidia-smi` 确认。2026-11-22 是 1 × RTX 4090，24 GB；实验 E 那段时间用过 1 × H200，144 GB。都原生支持 bf16 |
+| CPU | 配额看 `/sys/fs/cgroup/cpu.max`（第一个数除以第二个数）；2026-11-22 的 4090 Pod 是 cgroup v1，没有这个文件，要看 `/sys/fs/cgroup/cpu/cpu.cfs_quota_us` 除以 `cpu.cfs_period_us`：H200 上约 **20 个 vCPU**，4090 上约 10 个。`nproc` 和 `os.cpu_count()` 显示的是宿主机核数，不能用来设进程数 |
+| 内存 | 上限看 `/sys/fs/cgroup/memory.max`（cgroup v1 是 `/sys/fs/cgroup/memory/memory.limit_in_bytes`）：H200 上约 234 GB，4090 上约 43 GB |
 | 网络 | PyPI 很慢（约 1–2 MB/s），装包用 `uv`；Hugging Face 很快 |
 | 环境 | `.venv`：Python 3.12、torch 2.14.0+cu130、mujoco 3.13.0、numpy 2.5.3，与锁定版本一致 |
 
@@ -78,9 +79,12 @@ dataset/derived/latents-smwm-c3/                  原始示范每一帧的 laten
 ```
 dataset/script-demos-self-collected/train/episodes/<seed>.npz   脚本示范，训练划分（3000 条，2026-11-21 采完，1.2 GB）
 dataset/script-demos-self-collected/val/episodes/<seed>.npz     脚本示范，验证划分（300 条，2026-11-21 采完）
+dataset/dagger-self-collected/round1/{train,val}/episodes/<seed>.npz   DAgger 第 1 轮（300 个训练场景 + 30 个留出场景，2026-11-22）
+dataset/dagger-self-collected/round1-*/                            同一批 episode 换了标签的版本，见第 5 节
+dataset/dagger-self-collected/pilot/                               2026-11-22 的小规模试跑（24 + 8 个场景），冒烟测试用
 ```
 
-采集可以断点续跑，已有的 episode 会跳过。
+采集可以断点续跑，已有的 episode 会跳过。DAgger 各轮用的场景：第 1 轮从 `--start-seed 610000` 数起（训练划分和验证划分各自数）；脚本示范用的是 600000–603804。新的一轮换一段没用过的。
 
 按需下载（都在 Hugging Face 上，公开，不需要 token）：
 
@@ -185,6 +189,48 @@ python scripts/test/attempt_outcomes.py --runs $d/ft-original $d/ft-script $d/ft
 - 耗时：4090 上实测，采集时 8 个进程每条约 10 s，3300 条约 75 分钟（不含卡住的时间，见第 9 节），每个进程占约 2–3 GB 显存，所以采集时不能同时训练；微调 16.2 步/秒，3 万步约 31 分钟，显存约 7.4 GB；100 个场景的无规划评估约 7.5 分钟。H200 上实测微调约 17–21 步/秒，仿真每步约 10 ms（4090 那台约 3.5 ms），所以 H200 上采集和评估反而更慢。
 - 已按完整规模跑过的：采集（3300 条），`ft-script` 和 `ft-script-proprio` 的微调与评估（Experiment 实验 F，都没有明显提升）。用原数据的对照 `ft-original` 只做过小规模试跑（微调 200–300 步）。
 
+**DAgger**（Experiment 第 4.2 节第 4 步和实验 G）。第 1 轮已做（2026-11-22），**在学生状态上加专家标签的做法都使策略变差，没有做第 2 轮**；继续之前先读 Experiment 实验 G 和 Analysis 6.12。学生只看图像、不用 planner，出发点是 `ft-script`。
+
+```bash
+demos=dataset/script-demos-self-collected
+data=dataset/dagger-self-collected/round1
+init=outputs/train/ft-script/policy.pt
+d=outputs/diagnosis/pod/n100
+
+# 1. 采集：当前策略闭环运行。300 个训练场景；另采 30 个验证划分的场景，只用来算 loss
+python -m assignment.training.data.collect_dagger --policy $init --out $data/train --split train --start-seed 610000 --scenes 300 --workers 8
+python -m assignment.training.data.collect_dagger --policy $init --out $data/val --split val --start-seed 610000 --scenes 30 --workers 8
+
+# 2. 换一种标签（都不用重跑学生，输出格式与采集的相同）
+python -m assignment.training.data.label_teacher --data $data/train --out ${data}-teacher/train          # teacher 逐帧打标签
+python -m assignment.training.data.relabel_dagger --data $data/train --out ${data}-commit/train --commit-radius 0.05 --settle 31   # 改过的脚本专家
+python scripts/test/filter_dagger_labels.py --data $data/train --out ${data}-no-rise/train [--keep branch|takeover|teacher]
+
+# 3. 回放核对：记录和标签是否与仿真器一致，标签把手带到哪里，并录视频
+python scripts/replay_dagger.py --data ${data}-commit/val --episodes 20 --compare $data/val --near 0.05 --videos 6 \
+  --out outputs/replay/dagger-round1-commit/val
+
+# 4. 微调：DAgger 数据占每个 batch 的一半，另一半是原始脚本示范（用户 2026-11-22 定）
+python -m assignment.training.training.finetune_dagger --init $init --out outputs/train/<名字> --data $demos/train --val-data $demos/val \
+  --dagger ${data}-teacher/train --dagger-fraction 0.5 --dagger-val ${data}-teacher/val --steps 5000 --save-every 2500
+
+# 5. 评估：无规划，100 个验证场景，与出发点同场景配对
+python scripts/test/diagnose_failures.py --policy outputs/train/<名字>/policy.pt --config '{"generate":16,"execute":1}' \
+  --scenes 100 --workers 8 --out $d/<名字>-s005000
+python scripts/test/compare_runs.py --baseline $d/ft-script --runs $d/<名字>-s005000
+python scripts/test/attempt_outcomes.py --runs $d/ft-script $d/<名字>-s005000
+```
+
+- **采集**得到两类带标签的帧。接管段：已放置数的峰值连续 `--stall`（默认 500）步没有提高时，控制权真的交给脚本；脚本确认多放好一个箱子、满 `--takeover`（默认 500）步、或自己停下后交还学生；这一段里脚本执行的动作就是标签。分支标签：学生控制的帧里随机取 `--label-fraction`（默认 0.5），存下仿真器状态，episode 结束后从每个状态恢复，让新启动的脚本接着做 16 个动作块。阈值的依据：脚本放一个箱子平均 370 步，90% 分位 447 步。`--stall 100000 --label-fraction 0` 就是带完整记录（动作、proprio、每一步的仿真器记录、事件）的纯学生闭环运行。
+- **抓取尝试中的帧不打脚本的标签**（用户 2026-11-22 定）。抓取尝试按 `signals.events`：从 `grasp_attempt` 到箱子离开手。teacher 只看状态，`label_teacher.py` 对学生控制的每一帧都打，只标第一个动作块。
+- **新启动的脚本不能直接给学生的状态打标签**（Analysis F19、F20）：它先抬到安全高度、再去计划里的下一个箱子，手在低处的帧全被标成"往上"，手在别的箱子上方的帧被带走。`--commit-radius`（`scripted.resume_script`）让它在手低于复位高度、且在某个箱子抓取位置附近时接着下降；手不低于复位高度却在另一个箱子附近的帧不打标签。只在手低于复位高度时这样做，是因为每条 episode 复位时手都在 0 号箱子正上方，而它通常不是计划的第一个，示范开局都是抬起离开。`--settle 31` 去掉抓取结束后 31 步内的分支帧。这套规则的标签只在留出的 30 条上重打并通过了回放核对，**没有训练过**。
+- **存下的状态可以重打标签**：每条 episode 存了每个分支点的仿真器状态（`snap_*`）、每一步的仿真器记录（`truth_*`）和执行的动作。回放是逐位精确的；恢复状态时必须把最近 31 步的仿真器记录一起恢复，脚本靠它判断哪些箱子已经放好（`tests/test_dagger.py`）。
+- **第 1 轮的结果**（100 个场景，与 `ft-script` 的 1.30 同场景配对，都是 5 千步）：新启动的脚本 + 接管段 0.09（1 万、2 万步相同）；去掉与示范相反的标签 0.83；只用接管段 1.27；只用分支标签 0.77；teacher + 接管段 0.37；只用 teacher 0.40；学生自己的动作当标签（流程自检，`scripts/test/label_self.py`）1.38。评估结果在 `outputs/diagnosis/pod/n100/dagger-r1-*`，权重和驱动脚本在 `outputs/train/dagger-r1*/`。
+- **诊断工具**：`scripts/test/attempt_geometry.py`（每次抓取开始合拢时腕部离抓取位置多远、手指合拢到什么程度）；`scripts/test/commit_radius_check.py`（在存下的学生状态上真的运行"接着下降"的专家，按距离看能否放好）；`scripts/test/teacher_label_probe.py`（从 latent 预测 teacher 标签的探针，可加前几帧）。
+- 微调日志每 2500 步有四组评估，口径相同：`eval`、`eval_train` 是脚本示范的验证集和训练集；`eval_dagger` 是留出场景上的 DAgger 帧，`eval_dagger_train` 是训练用的。`eval_dagger` 回升而 `eval_dagger_train` 还在降，说明在记样本：第 1 轮里 5 千到 7.5 千步之后就是这样，所以之后都用 5 千步。
+- 耗时（4090 实测，8 个进程）：采集每条约 45 s，300 + 30 个场景约 32 分钟；微调 16 步/秒，5 千步约 6 分钟；`label_teacher` 300 条约 7 分钟；`relabel_dagger` 30 条约 3 分钟；`replay_dagger` 20 条（带对比）约 9 分钟。
+- 数据：`dataset/dagger-self-collected/` 下，`round1`（原始）、`round1-no-rise*`（去掉相反的标签及其拆分）、`round1-teacher`、`round1-teacher-only`、`round1-self`、`round1-commit`（留出 30 条完整，训练划分只做了 24/300，可续跑）、`pilot`。
+
 ## 6. 评估协议与已知情况
 
 - **对比必须在同一环境里成对运行**，baseline 和新方法用相同的场景和 seed。同一个 Pod 上结果逐条可复现；但换了 GPU、精度或 torch 版本，逐条结果会变（与本机 GTX 1650 的结果相比，15 条里有 10 条不同）。本机的诊断结果（`outputs/diagnosis/goal-c16/`）不能和云端逐条比较。导师发布的逐条日志也不能：前 30 个场景里峰值相同的只有 7 条。
@@ -223,4 +269,6 @@ python scripts/test/attempt_outcomes.py --runs $d/ft-original $d/ft-script $d/ft
 - `diagnose_failures.py --precision fp32` 只用于不支持 bf16 的 GPU，在 4090 上保持默认。
 - 实际放置数（`info['placed']`）不包含正被手接触的箱子，所以手扶着塔时计数会暂时下降。
 - 脚本示范采集时 worker 偶尔会卡住：2026-11-21 在 4090 上采约 2500 条时出现两次（场景 601126、600189）。卡住的 worker 主线程占满一个核、不再写文件；同一场景在新进程里 15–30 s 就采完，所以问题不在场景，而在 worker 跑过很多条之后的进程状态，原因没有查明。`pool.map` 按顺序返回，所以卡住后日志里的 `done` 不再前进，文件数却照常增加。找卡住的 worker：比较各 worker 一分钟内 `/proc/<pid>/io` 里 `wchar` 的增量，为 0 的就是。容器没有 `SYS_PTRACE`，py-spy 附加不上；要看调用栈，启动采集时设 `PYTHONFAULTHANDLER=1`，卡住后 `kill -ABRT <pid>`，调用栈会打进采集日志。停掉后用同一条命令续跑。
-- 同一 Pod 上的逐条复现不是绝对的：场景 100804 在两次运行里都在分叉点之前出现了 float16 最低位级别的差异并走向不同轨迹；其余约 400 条同前缀比较都逐帧相同。配对比较的统计结论不受影响。
+- 同一 Pod 上的逐条复现不是绝对的：场景 100804 在两次运行里都在分叉点之前出现了 float16 最低位级别的差异并走向不同轨迹；其余约 400 条同前缀比较都逐帧相同。配对比较的统计结论不受影响。2026-11-22 开机后用 `ft-script` 无规划复跑前 12 个场景，11 条与已有结果逐条一致；场景 100057 不一致，当天连跑两次彼此也不同（峰值都是 0）。
+- 构造一次脚本控制器（`ScriptedStackPolicy`）会从网络盘读两个标定文件。每帧构造多个时，进程大部分时间在等读盘，看起来像卡住（进程状态是 D，CPU 占用很低）。`resume_script` 每次调用只构造一个；新代码不要在循环里反复构造。
+- 判断进程是否卡住，先看输出文件的修改时间和进程状态，不要只看日志里的 `done`：2026-11-22 有一次把只是变慢的重打标签当成卡死中止了。
