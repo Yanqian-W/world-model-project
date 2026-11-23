@@ -1,7 +1,7 @@
 """Probe: what of the simulator state can be read from the latent of one frame?
 
-A small MLP is fitted from the frame latent (z-scored with the policy's statistics) to quantities taken from the
-simulator rows that collect_dagger.py records, and evaluated on episodes of other scenes:
+A small MLP (--width 0: a linear probe) is fitted from the frame latent (z-scored with the policy's statistics) to
+quantities taken from the simulator rows that collect_dagger.py records, and evaluated on episodes of other scenes:
 
   wrist      wrist position (x, y, z), from the proprioception of the frame
   offset     horizontal vector from the wrist to the scripted controller's grasp pose of the nearest remaining
@@ -109,13 +109,16 @@ def build(root, cache, workers, per_episode=targets):
     return episodes
 
 
-def fit(x, y, xs, ys, seed, steps, classes):
-    """MLP from x to y (regression on z-scored targets, or classification into `classes`); the state with the
-    lowest loss on the selection set (xs, ys) is kept."""
+def fit(x, y, xs, ys, seed, steps, classes, width):
+    """Probe from x to y (regression on z-scored targets, or classification into `classes`): one linear layer for
+    width 0, otherwise an MLP with three hidden layers. The state with the lowest loss on the selection set
+    (xs, ys) is kept."""
     torch.manual_seed(seed)
     out = classes or y.shape[1]
-    model = nn.Sequential(nn.Linear(x.shape[1], 1024), nn.GELU(), nn.Linear(1024, 1024), nn.GELU(),
-                          nn.Linear(1024, 1024), nn.GELU(), nn.Linear(1024, out)).cuda()
+    layers = [nn.Linear(x.shape[1], out)] if width == 0 else [
+        nn.Linear(x.shape[1], width), nn.GELU(), nn.Linear(width, width), nn.GELU(),
+        nn.Linear(width, width), nn.GELU(), nn.Linear(width, out)]
+    model = nn.Sequential(*layers).cuda()
     loss_of = (lambda p, t: nn.functional.cross_entropy(p, t)) if classes else (lambda p, t: (p-t).square().mean())
     opt = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-2)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, steps)
@@ -146,14 +149,17 @@ def main():
     p.add_argument('--select-episodes', type=int, default=30)
     p.add_argument('--seeds', type=int, default=2)
     p.add_argument('--steps', type=int, default=5000)
+    p.add_argument('--width', type=int, default=1024, help='Hidden width of the MLP probe; 0 for a linear probe')
+    p.add_argument('--cache', type=Path, default=None, help='Prefix of the cached targets; default: --out without its suffix')
     p.add_argument('--workers', type=int, default=8)
     p.add_argument('--out', type=Path, required=True)
     args = p.parse_args()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     info = torch.load(args.policy, map_location='cpu', weights_only=False)['info']
     z_mean, z_std = (np.asarray(info[k], np.float32) for k in ('z_mean', 'z_std'))
-    train = build(args.data, args.out.with_name(args.out.stem+'-fit.npz'), args.workers)
-    test = build(args.val_data, args.out.with_name(args.out.stem+'-report.npz'), args.workers)
+    cache = args.out.with_suffix('') if args.cache is None else args.cache
+    train = build(args.data, cache.with_name(cache.name+'-fit.npz'), args.workers)
+    test = build(args.val_data, cache.with_name(cache.name+'-report.npz'), args.workers)
     cat = lambda part, key: np.concatenate([e[key] for e in part])
     parts = dict(fit=train[:-args.select_episodes], select=train[-args.select_episodes:], report=test)
     x = {k: torch.from_numpy((cat(v, 'z').astype(np.float32)-z_mean)/z_std).cuda() for k, v in parts.items()}
@@ -165,7 +171,7 @@ def main():
         t = {k: torch.from_numpy((y[k][ok[k]]-mean)/std).cuda() for k in y}
         outs = []
         for seed in range(args.seeds):
-            model = fit(x['fit'][ok['fit']], t['fit'], x['select'][ok['select']], t['select'], seed, args.steps, 0)
+            model = fit(x['fit'][ok['fit']], t['fit'], x['select'][ok['select']], t['select'], seed, args.steps, 0, args.width)
             with torch.no_grad():
                 outs.append(model(x['report'][ok['report']]).cpu().numpy()*std+mean)
         err = np.linalg.norm(np.mean(outs, 0)-y['report'][ok['report']], axis=1)*1e3
@@ -178,7 +184,7 @@ def main():
         t = {k: torch.from_numpy(v).cuda() for k, v in y.items()}
         votes = []
         for seed in range(args.seeds):
-            model = fit(x['fit'], t['fit'], x['select'], t['select'], seed, args.steps, classes)
+            model = fit(x['fit'], t['fit'], x['select'], t['select'], seed, args.steps, classes, args.width)
             with torch.no_grad():
                 votes.append(model(x['report']).softmax(1).cpu().numpy())
         guess = np.mean(votes, 0).argmax(1)
@@ -202,7 +208,7 @@ def main():
     low, student = cat(test, 'low'), cat(test, 'student')
     fits = {'rollouts': (x['fit'], y['fit'])}
     if args.demos is not None:
-        demos = build(args.demos, args.out.with_name(args.out.stem+'-demos.npz'), args.workers, demo_targets)
+        demos = build(args.demos, cache.with_name(cache.name+'-demos.npz'), args.workers, demo_targets)
         xd = torch.from_numpy((cat(demos, 'z').astype(np.float32)-z_mean)/z_std).cuda()
         fits['rollouts + demonstrations'] = (torch.cat([x['fit'], xd]), np.concatenate([y['fit'], cat(demos, 'nearest')]))
         res['demo_frames'], res['demo_episodes'] = len(xd), len(demos)
@@ -212,7 +218,7 @@ def main():
         outs = []
         for seed in range(args.seeds):
             model = fit(xf, torch.from_numpy((yf-mean)/std).cuda(), x['select'],
-                        torch.from_numpy((y['select']-mean)/std).cuda(), seed, args.steps*(1 if label == 'rollouts' else 3), 0)
+                        torch.from_numpy((y['select']-mean)/std).cuda(), seed, args.steps*(1 if label == 'rollouts' else 3), 0, args.width)
             with torch.no_grad():
                 outs.append(model(x['report']).cpu().numpy()*std+mean)
         err = np.linalg.norm(np.mean(outs, 0)-y['report'], axis=1)*1e3
@@ -224,7 +230,7 @@ def main():
                                                median_mm=float(np.median(err[s])), p90_mm=float(np.percentile(err[s], 90)),
                                                within_6mm=float((err[s] < 6).mean()), within_10mm=float((err[s] < 10).mean())))
     args.out.write_text(json.dumps(dict(data=str(args.data), val_data=str(args.val_data), fit_frames=len(x['fit']),
-                                        report_frames=len(x['report']), seeds=args.seeds, **res), indent=1))
+                                        report_frames=len(x['report']), seeds=args.seeds, width=args.width, **res), indent=1))
     print(f"fit on {len(x['fit'])} frames, reported on {len(x['report'])} frames of other scenes\n")
     print('| 量 | 帧数 | 误差中位数（mm） | 平均（mm） | 90% 分位（mm） | 只猜训练集平均时的中位数（mm） |')
     print('|---|---|---|---|---|---|')

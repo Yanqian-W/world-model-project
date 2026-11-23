@@ -1,8 +1,11 @@
 """Fine-tune a diffusion-forcing policy on scripted demonstrations mixed with DAgger data (single GPU).
 
 The DAgger counterpart of finetune_policy.py, which stays the entry point for fine-tuning without DAgger data.
-Optimizer, schedule, EMA, checkpoints and the evaluation metrics are the same as there; the policy takes image
-latents only.
+Optimizer, schedule, EMA, checkpoints and the evaluation metrics are the same as there. The policy keeps the inputs
+of --init: image latents, and the proprioception of the frame when the checkpoint has that input (a policy of
+finetune_policy.py --proprio), normalized with the checkpoint's statistics. With --proprio the proprioception input
+is added to an image-only --init, as in finetune_policy.py: its embedding starts at zero, so the policy starts as
+--init, and it is normalized with the statistics of --data.
 
   --data DIR --val-data DIR     scripted demonstrations of assignment.training.data.collect_script
   --dagger DIR [DIR ...]        frames labelled by assignment.training.data.collect_dagger
@@ -38,22 +41,23 @@ from assignment.training.training.policy import DFPolicy, PolicyConfig, save_pol
 
 
 class DaggerData:
-    """GPU-resident labelled frames of collect_dagger.py from one or more directories; sample() as EpisodeData,
-    without proprioception.
+    """GPU-resident labelled frames of collect_dagger.py from one or more directories; sample() as EpisodeData.
 
-    Every frame has its own `horizon` target blocks and mask (sample_labels, sample_mask).
+    Every frame has its own `horizon` target blocks and mask (sample_labels, sample_mask). The proprioception is
+    z-scored with `proprio_stats` (mean, std), those of the scripted demonstrations.
     """
 
-    def __init__(self, roots, info, horizon, device):
+    def __init__(self, roots, info, horizon, device, proprio_stats):
         files = sorted(f for root in roots for f in Path(root).glob('episodes/*.npz'))
         if not files:
             raise FileNotFoundError(f'no episodes in {roots}')
-        z, actions, mask = [], [], []
+        z, actions, mask, proprio = [], [], [], []
         for f in files:
             with np.load(f) as d:
                 z.append(d['latents'][d['sample_frame']])
                 actions.append(d['sample_labels'])
                 mask.append(d['sample_mask'])
+                proprio.append(d['proprio'][d['sample_frame']])
         actions = np.concatenate(actions)
         if actions.shape[1] != horizon:
             raise ValueError(f'{roots}: labels of {actions.shape[1]} blocks, the policy has {horizon}')
@@ -64,28 +68,31 @@ class DaggerData:
         self.z = torch.from_numpy(np.concatenate(z)).to(device)
         self.actions = torch.from_numpy((actions-a_mean)/a_std).to(device, amp_dtype())
         self.mask = torch.from_numpy(np.concatenate(mask)).to(device)
+        self.proprio = torch.from_numpy((np.concatenate(proprio)-np.asarray(proprio_stats['mean'], np.float32))
+                                        / np.asarray(proprio_stats['std'], np.float32)).to(device)
 
     def sample(self, generator, batch):
         g = torch.randint(len(self.z), (batch,), device=self.device, generator=generator)
         z = (self.z[g].float()-self.z_mean)/self.z_std
-        return z[:, None], self.actions[g].float(), self.mask[g], None
+        return z[:, None], self.actions[g].float(), self.mask[g], self.proprio[g]
 
 
 class Mixture:
-    """Batches with a fixed fraction from each of `extra`; the rest comes from `base`. No proprioception."""
+    """Batches with a fixed fraction from each of `extra`; the rest comes from `base`."""
 
     def __init__(self, base, extra, fractions):
         self.sources, self.fractions = [base, *extra], fractions
 
     def sample(self, generator, batch):
         counts = [round(batch*f) for f in self.fractions]
-        parts = [d.sample(generator, n)[:3] for d, n in zip(self.sources, [batch-sum(counts), *counts])]
-        return (*(torch.cat(x) for x in zip(*parts)), None)
+        parts = [d.sample(generator, n) for d, n in zip(self.sources, [batch-sum(counts), *counts])]
+        return tuple(torch.cat(x) for x in zip(*parts))
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--init', type=Path, required=True, help='Policy checkpoint to start from (image latents only)')
+    p.add_argument('--init', type=Path, required=True, help='Policy checkpoint to start from; its inputs are kept')
+    p.add_argument('--proprio', action='store_true', help='Add the proprioception input to an image-only --init')
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--data', type=Path, required=True, help='Scripted demonstrations (train)')
     p.add_argument('--val-data', type=Path, required=True, help='Scripted demonstrations (validation)')
@@ -112,21 +119,30 @@ def main():
     ckpt = torch.load(args.init, map_location=device, weights_only=False)
     base = dict(ckpt['info'])
     cfg = PolicyConfig(**ckpt['config'])
-    if cfg.proprio_dim:
-        raise SystemExit(f'{args.init} takes proprioception; this script fine-tunes image-only policies')
-    train = EpisodeData(args.data, base, cfg.horizon, device)
-    rounds = [DaggerData([d], base, cfg.horizon, device) for d in args.dagger]
+    if args.proprio and cfg.proprio_dim:
+        raise SystemExit(f'{args.init} already takes proprioception; drop --proprio')
+    # without statistics of its own (image-only --init) EpisodeData z-scores the proprioception with those of --data
+    stats = dict(mean=base['proprio_mean'], std=base['proprio_std']) if cfg.proprio_dim else None
+    train = EpisodeData(args.data, base, cfg.horizon, device, proprio_stats=stats)
+    stats = train.proprio_stats
+    if args.proprio:
+        cfg.proprio_dim = train.proprio.size(1)
+        base.update(proprio_mean=stats['mean'], proprio_std=stats['std'])
+    use_proprio = cfg.proprio_dim > 0
+    rounds = [DaggerData([d], base, cfg.horizon, device, stats) for d in args.dagger]
     batches = Mixture(train, rounds, args.dagger_fraction)
     # the same metrics on a fixed batch of each set
-    evals = dict(eval=EpisodeData(args.val_data, base, cfg.horizon, device, proprio_stats=train.proprio_stats),
-                 eval_train=train, eval_dagger=DaggerData(args.dagger_val, base, cfg.horizon, device),
-                 eval_dagger_train=DaggerData(args.dagger, base, cfg.horizon, device))
+    evals = dict(eval=EpisodeData(args.val_data, base, cfg.horizon, device, proprio_stats=stats),
+                 eval_train=train, eval_dagger=DaggerData(args.dagger_val, base, cfg.horizon, device, stats),
+                 eval_dagger_train=DaggerData(args.dagger, base, cfg.horizon, device, stats))
     sizes = dict(train_episodes=train.episodes, train_anchors=len(train.anchors),
                  val_episodes=evals['eval'].episodes, val_anchors=len(evals['eval'].anchors),
                  dagger_episodes=[r.episodes for r in rounds], dagger_frames=[len(r.z) for r in rounds],
                  dagger_val_episodes=evals['eval_dagger'].episodes, dagger_val_frames=len(evals['eval_dagger'].z))
     model = DFPolicy(cfg).to(device)
-    model.load_state_dict(ckpt['state_dict'])
+    missing, unexpected = model.load_state_dict(ckpt['state_dict'], strict=False)
+    if unexpected or any(not k.startswith('prop_in.') for k in missing):
+        raise SystemExit(f'checkpoint does not match the model: missing {missing}, unexpected {unexpected}')
     ema = copy.deepcopy(model).eval().requires_grad_(False)
     decay_params, other_params = [], []
     for name, prm in model.named_parameters():
@@ -146,7 +162,7 @@ def main():
         out = {}
         for name, data in evals.items():
             val_gen.manual_seed(1234)
-            out[name] = evaluate(ema, data, val_gen, False)
+            out[name] = evaluate(ema, data, val_gen, use_proprio)
         return out
 
     start = dict(step=0, **evaluate_all())
@@ -155,9 +171,9 @@ def main():
     log.write(json.dumps(start)+'\n')
     t0, running = time.time(), []
     for step in range(1, args.steps+1):
-        z, actions, mask, _ = batches.sample(gen, args.batch)
+        z, actions, mask, proprio = batches.sample(gen, args.batch)
         with autocast(dtype):
-            loss = model.loss(z, actions, mask, gen)
+            loss = model.loss(z, actions, mask, gen, proprio if use_proprio else None)
         opt.zero_grad(set_to_none=True)
         loss.backward()
         grad = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.))

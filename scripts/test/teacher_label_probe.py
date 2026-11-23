@@ -54,10 +54,13 @@ def load(root, history, info):
 
 
 def fit(x, y, xs, ys, seed, steps, width):
-    """Train on (x, y); return the model state with the lowest error on the selection set (xs, ys)."""
+    """Train on (x, y); return the model state with the lowest error on the selection set (xs, ys).
+    width 0 is a linear probe (one linear layer), otherwise an MLP with three hidden layers of that width."""
     torch.manual_seed(seed)
-    model = nn.Sequential(nn.Linear(x.shape[1], width), nn.GELU(), nn.Linear(width, width), nn.GELU(),
-                          nn.Linear(width, width), nn.GELU(), nn.Linear(width, y.shape[1])).cuda()
+    layers = [nn.Linear(x.shape[1], y.shape[1])] if width == 0 else [
+        nn.Linear(x.shape[1], width), nn.GELU(), nn.Linear(width, width), nn.GELU(),
+        nn.Linear(width, width), nn.GELU(), nn.Linear(width, y.shape[1])]
+    model = nn.Sequential(*layers).cuda()
     opt = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-2)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, steps)
     gen = torch.Generator('cuda').manual_seed(seed)
@@ -87,7 +90,7 @@ def main():
     p.add_argument('--select-episodes', type=int, default=30, help='Training episodes held back to select the model')
     p.add_argument('--seeds', type=int, default=3)
     p.add_argument('--steps', type=int, default=6000)
-    p.add_argument('--width', type=int, default=1024)
+    p.add_argument('--width', type=int, default=1024, help='Hidden width of the MLP probe; 0 for a linear probe')
     p.add_argument('--out', type=Path, required=True)
     args = p.parse_args()
     info = torch.load(args.policy, map_location='cpu', weights_only=False)['info']

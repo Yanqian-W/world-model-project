@@ -1,7 +1,8 @@
 """Collect DAgger data: the student policy runs closed-loop and the scripted controller labels the states it reaches.
 
 The student is the one-sample policy without planning (LatentPolicyAgent with its defaults: 16 blocks generated,
-1 executed), seeded per scene as in the no-planning evaluation. The expert is the scripted controller started
+1 executed; with --proprio the ProprioPolicyAgent, for a policy that also takes the proprioception of the frame),
+seeded per scene as in the no-planning evaluation. The expert is the scripted controller started
 from the current state (scripted.resume_script). Every episode gives two kinds of labelled frames:
 
   takeover  When the placed count has not risen above its previous peak for --stall control steps, the expert
@@ -164,15 +165,18 @@ def record(job):
     from assignment.training.data.signals import events, scene_split
     from assignment.training.data.task import StackTaskEnv, TaskConfig
     from assignment.training.planning.agent import LatentPolicyAgent
+    from assignment.training.planning.proprio_agent import ProprioPolicyAgent
     start = time.time()
     if (policy, model) not in _agent:
         _agent.clear()
-        _agent[policy, model] = LatentPolicyAgent(policy, 'cuda', world_model=model)
+        _agent[policy, model] = (ProprioPolicyAgent if opts['proprio'] else LatentPolicyAgent)(policy, 'cuda', world_model=model)
     agent = _agent[policy, model]
     blocks = agent.policy.cfg.horizon
     agent.reset(seed)
     env = StackTaskEnv(TaskConfig(target_count=4, horizon=horizon, terminate_on_ground=False), seed)
     env.reset(('init', seed))
+    if opts['proprio']:
+        agent.begin(env, seed)
     sim = env.env
     sim.resolution = 128
     rng = np.random.default_rng(derived_seed('dagger', seed, 'label-frames'))
@@ -286,7 +290,8 @@ def record(job):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--policy', required=True, help='Student policy checkpoint (image latents only)')
+    p.add_argument('--policy', required=True, help='Student policy checkpoint')
+    p.add_argument('--proprio', action='store_true', help='The policy also takes the proprioception of the frame')
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--model', default='checkpoints/jepa/smwm-c3/model.pt', help='World model whose encoder gives the latents')
     p.add_argument('--split', default='train', choices=('train', 'val', 'test'))
@@ -314,7 +319,7 @@ def main():
         seed += 1
     args.out.mkdir(parents=True, exist_ok=True)
     opts = dict(stall=args.stall, takeover=args.takeover, label_fraction=args.label_fraction,
-                commit_radius=args.commit_radius, settle=args.settle)
+                commit_radius=args.commit_radius, settle=args.settle, proprio=args.proprio)
     jobs = [(s, str(args.out), args.policy, args.model, opts, args.horizon) for s in seeds]
     t0, metas = time.time(), []
     with ProcessPoolExecutor(args.workers, mp_context=mp.get_context('spawn'), initializer=init_worker) as pool:
