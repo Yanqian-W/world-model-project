@@ -14,6 +14,9 @@
   proprio           one-sample policy without planning whose observation also includes the 75-D
                     proprioception (assignment/training/planning/proprio_agent.py); for policies
                     fine-tuned with finetune_policy.py --proprio
+  align_oracle      as proprio, but while the hand comes down on a box the horizontal part of the wrist
+                    action is replaced by the scripted controller's step to its grasp pose of that box:
+                    the upper bound for grasp alignment
 
 switch and sim sample the same 16 candidates per step as the baseline and log every replanning step.
 """
@@ -24,6 +27,7 @@ import torch
 
 from assignment.training.data.cache import RAW_ACTION_DIM, STRIDE
 from assignment.training.data.signals import row_lifted, tower
+from assignment.training.data.student_starts import pregrasp_box, pregrasp_constants
 from assignment.training.planning.agent import GoalPlanningAgent, LatentPolicyAgent
 from assignment.training.planning.proprio_agent import ProprioPolicyAgent
 from assignment.training.planning.relocalize import RelocalizingPlanningAgent
@@ -272,6 +276,69 @@ class ScriptTakeoverAgent(_ScriptTakeover, LatentPolicyAgent):
     """Student: one-sample policy without planning; expert: the scripted controller."""
 
 
+class _PatchedBlock:
+    """A block whose k-th action is passed through `patch` when the episode loop reads it, i.e. with the
+    simulator state of that control step. The loop reads each of the STRIDE entries exactly once, in order."""
+
+    def __init__(self, block, patch):
+        self.block, self.patch = block, patch
+
+    def __getitem__(self, k):
+        return self.patch(self.block[k])
+
+
+class AlignOracleAgent(ProprioPolicyAgent):
+    """Upper bound for grasp alignment: the proprio student acts as usual, but while the hand comes down on a
+    box the horizontal part of its wrist action is replaced by the scripted controller's descend step, which
+    moves the wrist to the controller's grasp pose of that box (read from the simulator).
+
+    The wrist's x and y actions are replaced at every control step at which student_starts.pregrasp_box names a
+    box: the wrist is below the height it is reset to, no box is lifted or pressed by two or more hand parts
+    (so from the start of a grasp attempt the student alone controls the hand), and the grasp pose of the
+    nearest box that is neither in the structure nor on the ground is horizontally within `radius` of the wrist.
+    The replacement is the controller's bounded step (10 mm per control step) from the commanded wrist target
+    to that grasp pose. Height and fingers are always the student's.
+
+    error_m: the box position behind the grasp pose is off by this distance, in a horizontal direction drawn
+    once per box and episode from the scene seed: what a position estimate with that error would give.
+
+    Diagnostic only: the conditions and the grasp pose read the simulator state. Up to the first replaced
+    action the run is identical to the student-only run (--variant proprio with the same config).
+    """
+
+    def __init__(self, *args, radius=.05, error_m=0., **kwargs):
+        super().__init__(*args, **kwargs)
+        self.radius, self.error_m = radius, error_m
+
+    def begin(self, env, scene_seed):
+        super().begin(env, scene_seed)
+        self.offsets, self.low = pregrasp_constants(env.env, scene_seed)
+        angle = np.random.default_rng(np.random.SeedSequence([scene_seed, 1126])).uniform(0, 2*np.pi, len(self.offsets))
+        self.error = self.error_m*np.stack([np.cos(angle), np.sin(angle)], 1)
+        self.aligned = []
+
+    def end(self):
+        """Per control step: the box the wrist was moved to (-1: the student's action was executed) and the
+        horizontal distance (m) from the wrist to that box's true grasp pose before the step (nan without one)."""
+        box, distance = zip(*self.aligned)
+        return dict(align_box=np.asarray(box, np.int8), align_distance=np.asarray(distance, np.float32))
+
+    def _align(self, action):
+        sim = self.env.env
+        grasp = sim.history[-1]['object_pose'][:, :2]-self.offsets
+        box = pregrasp_box(sim, self.env.members, grasp+self.error, self.low, self.radius)
+        if box is None:
+            self.aligned.append((-1, np.nan))
+            return action
+        action = action.copy()
+        action[:2] = np.clip(grasp[box]+self.error[box]-sim.targets[:2], -.010, .010)/sim.action_scale[:2]
+        self.aligned.append((box, np.linalg.norm(grasp[box]-sim.data.qpos[sim.qids[:2]])))
+        return action
+
+    def step(self, frame):
+        return _PatchedBlock(super().step(frame), self._align)
+
+
 VARIANTS = dict(switch=SwitchAgent, sim=SimSelectionAgent, reloc=RelocalizingPlanningAgent,
                 takeover=TeacherTakeoverAgent, takeover_planner=PlannerTakeoverAgent,
-                takeover_script=ScriptTakeoverAgent, proprio=ProprioPolicyAgent)
+                takeover_script=ScriptTakeoverAgent, proprio=ProprioPolicyAgent, align_oracle=AlignOracleAgent)

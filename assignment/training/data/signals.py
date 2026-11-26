@@ -195,8 +195,10 @@ def lifted(truth, t):
     return row_lifted(at(truth, t))
 
 
-def shaping_levels(row, hand, goal_xy, half_width, members=None):
-    """Dense state levels (reach, grasp, lift, carry) used as shaping potentials."""
+def shaping_levels(row, hand, goal_xy, half_width, members=None, grasp_parts=3):
+    """Dense state levels (reach, grasp, lift, carry) used as shaping potentials.
+
+    The grasp level is full when grasp_parts hand parts, the thumb among them, press a free object."""
     if members is None:
         members, _ = structure(row, goal_xy, half_width)
     centres = row['object_pose'][:, :3]
@@ -206,7 +208,7 @@ def shaping_levels(row, hand, goal_xy, half_width, members=None):
     top = row['object_bounds'][:, 1, 2]
     target = centres[members][np.argmax(top[members])][:2] if members.any() else np.asarray(goal_xy)
     reach = -float(np.linalg.norm(centres[free]-hand, axis=-1).min()) if free.any() else 0.
-    grasp = float(((np.minimum(parts, 3)/3)*thumb*free).max())
+    grasp = float(((np.minimum(parts, grasp_parts)/grasp_parts)*thumb*free).max())
     bottom = row['object_bounds'][:, 0, 2]
     lift = float(np.clip(bottom[up], 0, .15).max()) if up.any() else 0.
     carry = -float(np.linalg.norm(centres[up, :2]-target, axis=-1).min()) if up.any() else 0.

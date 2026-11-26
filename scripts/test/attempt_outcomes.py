@@ -19,8 +19,18 @@ With --by-script-order the attempts of each run are split by the box they are ma
   all placed once      every box already had a placement event (only after a collapse); listed only if it occurs
 A box that was placed and later fell off the structure still counts as placed.
 
+With --by-alignment the attempts of an alignment upper-bound run (diagnose_failures.py --variant align_oracle) are
+split by what that variant was doing at the control step before the attempt begins (align_box in episodes/<seed>.npz):
+  aligned              it was moving the wrist onto the box of the attempt
+  aligned, k placed    the same, by the tower count at that step
+  not aligned          it was not: the attempt began outside the variant's conditions (the hand not below its reset
+                       height, the box further away than the radius, or the box in the structure)
+A line under the table gives, for the aligned attempts, the horizontal distance from the wrist to the true grasp pose
+at that step (align_distance).
+
   python scripts/test/attempt_outcomes.py --runs outputs/diagnosis/pod/n100/nogoal outputs/diagnosis/pod/n100/teacher
   python scripts/test/attempt_outcomes.py --by-script-order --runs outputs/diagnosis/pod/n100/nogoal
+  python scripts/test/attempt_outcomes.py --by-alignment --runs outputs/diagnosis/pod/n100/align-oracle
 """
 import argparse
 from collections import Counter, defaultdict
@@ -75,12 +85,24 @@ def by_script_order(episode, found):
     return labels
 
 
+def by_alignment(path, found):
+    """Group label of every attempt in `found` (see --by-alignment), and the distance (m) from the wrist to the
+    grasp pose before each aligned attempt; `path` is the episode's .npz."""
+    with np.load(path) as d:
+        aligned, distance, count = d['align_box'], d['align_distance'], d['placed']
+    labels = [f'aligned, {int(count[step-1])} placed' if aligned[step-1] == box else 'not aligned' for step, box, _ in found]
+    return labels, [float(distance[step-1]) for step, box, _ in found if aligned[step-1] == box]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--runs', type=Path, nargs='+', required=True, help='Output directories of diagnose_failures.py')
     p.add_argument('--after-takeover', action='store_true', help='Count only attempts made after the takeover step')
-    p.add_argument('--by-script-order', action='store_true',
-                   help="Split the attempts by whether they are made on the scripted controller's next box")
+    split = p.add_mutually_exclusive_group()
+    split.add_argument('--by-script-order', action='store_true',
+                       help="Split the attempts by whether they are made on the scripted controller's next box")
+    split.add_argument('--by-alignment', action='store_true',
+                       help='Split the attempts of an align_oracle run by whether the wrist was being aligned to their box')
     args = p.parse_args()
     print('| run | episodes | attempts per episode | placed | lifted then dropped | not lifted | no outcome by the end |')
     print('|---|---|---|---|---|---|---|')
@@ -88,7 +110,7 @@ def main():
         files = sorted((run/'episodes').glob('*.json'))
         if not files:
             raise FileNotFoundError(f'no episodes in {run}')
-        groups = defaultdict(list)
+        groups, distances = defaultdict(list), []
         for f in files:
             start = 0
             if args.after_takeover:
@@ -99,16 +121,28 @@ def main():
             episode = json.loads(f.read_text())
             found = attempts(episode, start)
             labels = by_script_order(episode, found) if args.by_script_order else [run.name]*len(found)
+            if args.by_alignment:
+                labels, near = by_alignment(f.with_suffix('.npz'), found)
+                distances += near
             for label, (_, _, outcome) in zip(labels, found):
                 groups[label].append(outcome)
-        names = ([run.name] if not args.by_script_order else
-                 [g for g in ("script's next box", 'other box', 'all placed once') if g in groups])
+        names = [run.name]
+        if args.by_script_order:
+            names = [g for g in ("script's next box", 'other box', 'all placed once') if g in groups]
+        if args.by_alignment:
+            stages = sorted(g for g in groups if g.startswith('aligned, '))
+            groups['aligned'] = [o for g in stages for o in groups[g]]
+            names = ['aligned']+stages+['not aligned']
         for name in names:
             outcomes = groups[name]
             count, n = Counter(outcomes), max(1, len(outcomes))
-            label = name if not args.by_script_order else f'{run.name}: {name}'
+            label = name if names == [run.name] else f'{run.name}: {name}'
             print(f"| {label} | {len(files)} | {len(outcomes)/len(files):.2f} | {count['placed']/n:.0%} | "
                   f"{count['dropped']/n:.0%} | {count['not_lifted']/n:.0%} | {count['none']/n:.0%} |")
+        if args.by_alignment:
+            median, high = np.percentile(distances, [50, 90])*1e3
+            print(f'{run.name}: wrist to the true grasp pose before the aligned attempts, median {median:.1f} mm, '
+                  f'90th percentile {high:.1f} mm')
 
 
 if __name__ == '__main__':

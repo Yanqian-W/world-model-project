@@ -68,6 +68,7 @@ class TaskConfig:
     time_limit: float = 180.
     task_scale: float = 20.
     shaping: tuple = (2., 1., 5., 2.)  # reach, grasp, lift, carry potential weights
+    grasp_parts: int = 3  # hand parts on a box for the full grasp level (signals.shaping_levels)
     gamma: float = .995
     ground_penalty: float = 1.
     action_cost: float = .01
@@ -165,6 +166,11 @@ class StackTaskEnv:
             seed = self.restore(root, privileged, metadata, step)
             self.start = dict(kind='dataset', scene_seed=seed, root=root, privileged=privileged, metadata=metadata,
                               step=int(step), placements_done=int(done))
+        return self.begin()
+
+    def begin(self):
+        """Start an episode at the simulator's current state: progress counters, shaping levels, observation.
+        reset() ends with it; call it after putting the simulator of a reset env into another state."""
         state = np.empty(mujoco.mj_stateSize(self.env.model, STATE_SPEC))
         mujoco.mj_getState(self.env.model, self.env.data, state, STATE_SPEC)
         self.start_state = state
@@ -173,7 +179,7 @@ class StackTaskEnv:
         row = self.env.history[-1]
         self.members, self.phi = structure(row, self.goal, self.half)
         self.start_count = int(tower(row, self.goal, self.half)[0].sum())
-        self.levels = shaping_levels(row, hand_point(self.env), self.goal, self.half, self.members)
+        self.levels = shaping_levels(row, hand_point(self.env), self.goal, self.half, self.members, self.task.grasp_parts)
         self.ground = row['object_ground_contacts'] > 0
         return self.observe(row)
 
@@ -189,7 +195,7 @@ class StackTaskEnv:
         row = env.history[-1]
         members, phi = structure(row, self.goal, self.half)
         hand = hand_point(env)
-        levels = shaping_levels(row, hand, self.goal, self.half, members)
+        levels = shaping_levels(row, hand, self.goal, self.half, members, self.task.grasp_parts)
         weights = np.asarray(task.shaping)
         ground = row['object_ground_contacts'] > 0
         new_ground = int((ground & ~self.ground).sum())

@@ -14,19 +14,19 @@
 | [docs/cn/Pipeline.md](docs/cn/Pipeline.md) | 各阶段模块的输入、输出、数据来源和 loss |
 | [docs/cn/Analysis.md](docs/cn/Analysis.md) | 背景：三层策略、官方结果、baseline planner 的子目标规则和失败方式、评估协议。不写实验结论 |
 | [docs/cn/Experiment.md](docs/cn/Experiment.md) | 实验记录。**第 2 节是当前结论、实验目录和下一步，选择任务前先读它**；之后每个实验一章（目的、配置、结果、结论） |
-| [docs/cn/Policy.md](docs/cn/Policy.md) | 策略算法层面的调研：改进方向、与本项目的关系、参考文献。实验结果不放这里 |
+| [docs/cn/Policy.md](docs/cn/Policy.md) | 策略算法层面的调研：改进方向、与本项目的关系、参考文献（[11]–[31] 是 2026-11-26 核对过的 2024 年以后的工作：残差强化学习、师生蒸馏、力或触觉条件的策略、世界模型与策略）。已被实验否定的方向不留在这里：加历史帧和历史引导两项已删去，实验 5 的探针显示加前 1–8 帧几乎不降低预测专家动作的误差。实验结果不放这里 |
 | [docs/cn/Handoff.md](docs/cn/Handoff.md) | 2026-11-21 的交接记录，已被之后的实验取代：其中的章节号、实验字母和 F 编号指向 `docs/cn/archive/` 里的旧文档。现状以 Experiment 第 2 节为准 |
 
 | 目录 | 内容 |
 |---|---|
-| `assignment/training/data/` | 数据采集、缓存、teacher（`teacher.py`）、事件标注（`signals.py`）、任务环境（`task.py`）、脚本示范采集（`collect_script.py`，标签是脚本的干净动作，同时记录 proprio）、DAgger 采集（`collect_dagger.py`：学生闭环运行，脚本接管并在它到达的状态上打标签；学生带 proprio 输入时加 `--proprio`）、对已采的 DAgger 数据重打标签（`relabel_dagger.py` 用改过的脚本专家，`label_teacher.py` 用 teacher）；`scripted.py` 的 `resume_script` 从任意状态启动脚本，DAgger 采集和脚本接管的诊断都用它；`relative_pose.py` 定义"手与箱子的相对位姿"输入（每个箱子 6 维，共 24 维，读仿真器真值，只作诊断） |
-| `assignment/training/training/` | 世界模型（`jepa.py`）、策略（`policy.py`，`proprio_dim` 默认为 0，即发布的策略）、训练和微调脚本；`finetune_policy.py` 从已有权重微调策略，可用脚本示范或原始缓存，可加 proprio 输入；`finetune_dagger.py` 是 DAgger 微调的独立入口，每个 batch 按固定比例混合脚本示范和 DAgger 数据；策略的输入跟随 `--init`，出发点带 proprio（如 `ft-script-proprio`）时训练也带；`--proprio` 给只看图像的出发点新增 proprio 输入（初始化为 0，训练开始时与出发点相同） |
+| `assignment/training/data/` | 数据采集、缓存、teacher（`teacher.py`）、事件标注（`signals.py`）、任务环境（`task.py`）、脚本示范采集（`collect_script.py`，标签是脚本的干净动作，同时记录 proprio）、DAgger 采集（`collect_dagger.py`：学生闭环运行，脚本接管并在它到达的状态上打标签；学生带 proprio 输入时加 `--proprio`）、对已采的 DAgger 数据重打标签（`relabel_dagger.py` 用改过的脚本专家，`label_teacher.py` 用 teacher）；`scripted.py` 的 `resume_script` 从任意状态启动脚本，DAgger 采集和脚本接管的诊断都用它；`relative_pose.py` 定义"手与箱子的相对位姿"输入（每个箱子 6 维，共 24 维，读仿真器真值，只作诊断）；残差专家：`student_starts.py`（"手正下降去抓某个箱子"的条件 `pregrasp_box`，以及回放学生的闭环记录、把满足条件的状态存成开局状态）、`residual_expert.py`（专家是冻结的 teacher 加残差；`GraspEnv` 从学生的状态开局，第一阶段到抬稳为止；残差网络 `Residual` 和它的存取；`ResidualExpert` 在任意状态上给出训练好的专家的下一个动作块）、`label_expert.py`（用残差专家给学生的闭环记录打标签：抓取阶段的帧用专家，其余用 teacher；同时存每帧的相对位姿） |
+| `assignment/training/training/` | 世界模型（`jepa.py`）、策略（`policy.py`，`proprio_dim` 默认为 0，即发布的策略）、训练和微调脚本；`finetune_policy.py` 从已有权重微调策略，可用脚本示范或原始缓存，可加 proprio 输入；`finetune_dagger.py` 是 DAgger 微调的独立入口，每个 batch 按固定比例混合脚本示范和 DAgger 数据；策略的输入跟随 `--init`，出发点带 proprio（如 `ft-script-proprio`）时训练也带；`--proprio` 给只看图像的出发点新增 proprio 输入（初始化为 0，训练开始时与出发点相同）；`train_residual.py` 用 PPO 训练残差专家的残差，每个 episode 从学生到达的状态开局 |
 | `assignment/training/planning/` | planner（`agent.py`）、带重新定位和整段打分开关的 planner（`relocalize.py`，开关全关时与 baseline 相同）、官方评估（`evaluate.py`）、子目标生成（`goals.py`）、带 proprio 输入的无规划 agent（`proprio_agent.py`，只能用诊断脚本评估） |
 | `cube_pick/` | MuJoCo 仿真器 |
-| `scripts/test/` | 诊断工具：`diagnose_failures.py`（带事件记录和视频的评估）、`replay_subgoals.py`（离线复算子目标规则）、`compare_runs.py`（多次运行的同场景配对比较）、`attempt_outcomes.py`（每次抓取尝试的结果：放好、抬起后掉落、没抬起来；`--by-script-order` 按是否抓脚本计划的下一个箱子分组）、`demo_offline_error.py`（策略在脚本示范上的离线预测误差，按脚本阶段分组，Experiment 实验 5）、`demo_coverage.py`（评估运行的每一帧离脚本示范有多远，以及抓取结果和它的关系，Experiment 实验 5）、`diagnosis_agents.py` 和 `sim_branch.py`（掉落后切换见 Experiment 实验 1，teacher 接管和脚本接管见实验 3；仿真器打分实验尚未运行过） |
+| `scripts/test/` | 诊断工具：`diagnose_failures.py`（带事件记录和视频的评估；`--variant align_oracle` 是把手对准的上界，Experiment 实验 8）、`replay_subgoals.py`（离线复算子目标规则）、`compare_runs.py`（多次运行的同场景配对比较）、`attempt_outcomes.py`（每次抓取尝试的结果：放好、抬起后掉落、没抬起来；`--by-script-order` 按是否抓脚本计划的下一个箱子分组；`--by-alignment` 把对准上界的运行按抓取开始时手是否已对准分组）、`demo_offline_error.py`（策略在脚本示范上的离线预测误差，按脚本阶段分组，Experiment 实验 5）、`demo_coverage.py`（评估运行的每一帧离脚本示范有多远，以及抓取结果和它的关系，Experiment 实验 5）、`evaluate_expert.py`（残差专家从留出的学生状态出发的成功率：按塔高、按开局偏差、按开局时手的高度，以及残差的腕部步长；Experiment 实验 9）、`diagnosis_agents.py` 和 `sim_branch.py`（掉落后切换见 Experiment 实验 1，teacher 接管和脚本接管见实验 3；仿真器打分实验尚未运行过） |
 | `scripts/` | 课程原有的入口脚本，以及以后会反复用的工具：`replay_demos.py`（回放自采的脚本示范，核对与记录是否一致，并录带标注的视频）、`replay_dagger.py`（同样回放 DAgger 数据，另外核对标签并录下标签执行出来的片段）。为某个实验或诊断写的脚本放 `scripts/test/` |
 | `scripts/runpod/` | Pod 的开机初始化和环境安装脚本 |
-| `tests/` | 单元测试：`python -m unittest discover -s tests -v` |
+| `tests/` | 单元测试：`python -m unittest discover -s tests -v`（先设好 `MUJOCO_GL=egl`，否则有 1 个测试报错） |
 
 ## 2. 协作约定
 
@@ -34,6 +34,8 @@
 - **新的分析口径先和用户确认**。不要自行发明分类、阈值或标签，然后写进脚本、输出或视频。优先使用仓库已有的信号，例如 `signals.events`。
 - **不破坏基线复现**。新的 planner 或策略做成新类、新参数或新脚本，保证官方命令仍能复现基线结果。
 - **不同的训练流程用各自的入口文件**（用户 2026-11-22 定）。DAgger 微调是 `finetune_dagger.py`，标准微调 `finetune_policy.py` 不为它改动；要复用的类和函数从已有文件导入。
+- **汇报和文档里不用自己起的叫法**（用户 2026-11-26 定）。直接说做了什么，例如"把腕部水平方向的动作换成用真值算出的动作"，不要另起"补丁"这类名字；用户已经在用的词可以用。
+- **方法要有新意、讲得成故事**（用户 2026-11-26 定）。这是要写成报告的课程项目：改脚本这类手写规则只作对照和上界，不当作方法本身；提方案时说明与最接近的近期工作有什么不同，引用核对过的 2024 年以后的文献（在 `docs/cn/Policy.md`）。
 - **代码保持简洁，错误优先暴露**。不写防御性代码和 fallback：不用 `try/except` 吞掉异常或换成默认结果；不用 `x or 默认值` 这类写法掩盖本应存在的输入；不自动退回 CPU 或别的配置；不对不会越界的下标做截断。出了问题就让它直接报错，再去修根因。输入不对时显式 `raise`（例如目录里没有 episode）是应该的。可以保留的分支只有两种：断点续跑时跳过已完成的项；语义上本来就可能为空或不发生的情况（例如没有触发接管的 episode），这种要在 docstring 里写明。
 - **结论要注明样本量，以及是否成对比较**。15–30 条 episode 的结果只能说明现象存在，不能当作比例的精确估计。
 - 不确定、或有代价的操作（下载上百 GB 数据、长时间占用 GPU、删除文件）先问用户。
@@ -83,6 +85,8 @@ dataset/dagger-self-collected/round1/{train,val}/episodes/<seed>.npz   DAgger �
 dataset/dagger-self-collected/round1-*/                            同一批 episode 换了标签的版本，见第 5 节
 dataset/dagger-self-collected/round1-baseline{,-teacher,-teacher-only}/   同样的场景，改由 baseline 策略采集（2026-11-23，不存分支标签用的状态）；后两个是 teacher 打标签和只留 teacher 标签的版本
 dataset/dagger-self-collected/pilot/                               2026-11-22 的小规模试跑（24 + 8 个场景），冒烟测试用
+dataset/student-rollouts-self-collected/bl-dagger-proprio-10k/{train,val}/   当前最好的学生的纯闭环记录（不接管、不打标签；300 个训练场景 + 100 个留出场景，2026-11-26；训练划分的前 100 条与 outputs/diagnosis/pod/bl-rollouts/bl-dagger-proprio-10k 相同）
+dataset/student-starts-self-collected/bl-dagger-proprio-10k/{train,val}/     从上面的记录里提取的开局状态，残差专家的 episode 从这里开始（训练 8645 个、留出 2733 个）
 ```
 
 采集可以断点续跑，已有的 episode 会跳过。DAgger 各轮用的场景：第 1 轮从 `--start-seed 610000` 数起（训练划分和验证划分各自数）；脚本示范用的是 600000–603804。新的一轮换一段没用过的。
@@ -233,6 +237,77 @@ python scripts/test/attempt_outcomes.py --runs $d/ft-script $d/<名字>-s005000
 - 微调日志每 2500 步有四组评估，口径相同：`eval`、`eval_train` 是脚本示范的验证集和训练集；`eval_dagger` 是留出场景上的 DAgger 帧，`eval_dagger_train` 是训练用的。`eval_dagger` 回升而 `eval_dagger_train` 还在降，说明在记样本：第 1 轮里 5 千到 7.5 千步之后就是这样，所以之后都用 5 千步。
 - 耗时（4090 实测，8 个进程）：采集每条约 45 s，300 + 30 个场景约 32 分钟；微调 16 步/秒，5 千步约 6 分钟；`label_teacher` 300 条约 7 分钟；`relabel_dagger` 30 条约 3 分钟；`replay_dagger` 20 条（带对比）约 9 分钟。
 - 数据：`dataset/dagger-self-collected/` 下，`round1`（原始）、`round1-no-rise*`（去掉相反的标签及其拆分）、`round1-teacher`、`round1-teacher-only`、`round1-self`、`round1-commit`（留出 30 条完整，训练划分只做了 24/300，可续跑）、`pilot`。
+
+**把手对准的上界**（Experiment 实验 8，2026-11-26）。不训练：评估时在手下降去抓箱子的阶段，把学生动作里腕部水平方向的两个值换成脚本朝抓取位置走的那一步（读仿真器真值），腕部高度和手指仍是学生的输出；抓取尝试一开始就停止替换。
+
+```bash
+d=outputs/diagnosis/pod/n100
+python scripts/test/diagnose_failures.py --policy outputs/train/bl-dagger-proprio-10k/policy.pt --variant align_oracle \
+  --config '{"generate":16,"execute":1,"radius":0.05,"error_m":0}' --scenes 100 --workers 8 --out $d/align-oracle
+python scripts/test/compare_runs.py --baseline $d/bl-dagger-proprio-10k-s010000 --runs $d/align-oracle
+python scripts/test/attempt_outcomes.py --by-alignment --runs $d/align-oracle
+```
+
+- `radius` 是生效的水平距离；`error_m` 给箱子位置加固定大小的水平误差，方向对每个箱子、每条 episode 随机取一次。每条 episode 的 `.npz` 里多存 `align_box`（每个控制步手正被对到哪个箱子，-1 为没有替换）和 `align_distance`。
+- 四组（`error_m` 为 0、0.003、0.005、0.010）的结果在 `outputs/diagnosis/pod/n100/align-oracle{,-e3,-e5,-e10}/`，驱动脚本是同目录的 `run_align.sh`，每组约 7 分钟。与 `bl-dagger-proprio-10k-s010000` 同场景配对：放满 4 个 10% → 19%，平均峰值 1.87 → 2.27；对准的抓取放好 54%。
+- 2026-11-26 开机后用 `--variant proprio` 复跑前 4 个场景，与已有结果的事件逐条相同。
+- **下一步（用户 2026-11-26 定路线）**：用残差强化学习改进 teacher，再用 DAgger 蒸馏回学生，学生加手与箱子的相对位姿输入。见 Experiment 第 2.3 节。
+  - **方法的核心是"在学生到达的状态上训练专家"**（用户要求在文档的方法部分强调）：学生跑过的状态只作 episode 的起点，训练数据是"teacher 加残差"从这些起点出发自己跑出来的。
+  - 用户已确认的设计：teacher 冻结；残差每个控制步修正全部 25 个动作值，执行的动作是 teacher 的动作加 0.2 倍残差；残差读 teacher 的 190 维特权特征、teacher 这一步的动作和 6 个手部部位对各箱子的接触力；起点是当前最好的学生在 300 个训练场景上"手已低于复位高度、在某个箱子附近、还没开始抓"的状态（实验 8 的条件）；奖励用 `StackTaskEnv` 现成的各项，其中"抓住"一项改成按 5 个部位计；PPO，8 个仿真进程；第一阶段只训练到"抬起并稳住 20 步"，确认能收敛后再扩到放好。
+  - 接触力是仿真器的真值，只给专家用，报告里叫"接触力（特权信息）"，不叫触觉；学生的握力信息来自 proprio。现在记录的接触力只有大小：每个控制步 4 个箱子 × 6 个手部部位（拇指、食指、中指、无名指、小指、手掌）的法向力，没有方向、切向力和接触位置。
+  - 蒸馏之前的验收（用户 2026-11-26 关心"学生最终用不了"）：专家的标签消掉多少对位偏差；从学生的状态接手后的成功率；以及探针，只用学生的输入预测专家的标签，误差要接近用专家全部输入时的误差，有缺口就收窄专家的输入。
+
+**残差专家**（Experiment 第 2.3 节和实验 9；第一阶段 2026-11-26 做完，下一步是验证学生学不学得会，计划待用户 review）。专家是冻结的 teacher 加残差，残差用 PPO 训练，每个 episode 从学生到达的状态开局。
+
+```bash
+R=dataset/student-rollouts-self-collected/bl-dagger-proprio-10k
+S=dataset/student-starts-self-collected/bl-dagger-proprio-10k
+L=outputs/train/residual-teacher
+
+# 1. 学生的纯闭环记录：不接管、不打标签。训练划分 300 个场景，留出 100 个
+python -m assignment.training.data.collect_dagger --policy outputs/train/bl-dagger-proprio-10k/policy.pt --proprio \
+  --out $R/train --split train --start-seed 610000 --scenes 300 --stall 100000 --label-fraction 0 --workers 8
+# 2. 提取开局状态：回放记录，存下"手正下降去抓某个箱子"的状态
+python -m assignment.training.data.student_starts --data $R/train --out $S/train --workers 8
+# 3. 第一阶段：训练到抬起并稳住 20 步（默认设置就是第二次运行 lift-align 的设置）
+python -m assignment.training.training.train_residual --starts $S/train --val-starts $S/val --out $L/lift-align \
+  --iterations 300 --steps-per-worker 1024 --lr 1e-4 --eval-every 25 --save-every 50
+```
+
+- 开局状态的条件是 `student_starts.pregrasp_box`，与实验 8 的对位上界相同：腕部低于复位高度，没有箱子被抬起或被两个以上手部部位压住，最近的未放好箱子的抓取位置在 50 mm 以内。每个状态存了仿真器状态和此前 31 步的仿真器记录，恢复后与学生原来的记录逐位一致（`tests/test_residual.py`）。
+- **四个箱子都要稳**（用户 2026-11-26 定）：开局状态按塔里已有 0、1、2、3 个箱子分成四类（训练划分是 3543、3370、1399、333 个），训练时先均匀选一类；评估时每类取 80 个留出场景的状态，日志的 `stages` 分别给出成功率。
+- 第一阶段的设置：episode 最长 150 步；成功是有箱子被抬起并连续保持 20 步；奖励是 `StackTaskEnv` 的各项，"抓住"按 5 个部位计，"搬运"一项的权重为 0（它在箱子离开桌面时从 0 跳到负值，而这一阶段的 episode 在抬稳后就结束）。第二阶段训练到放好时把"搬运"加回来。
+- **对位偏差**指腕部到最近的未放好箱子的抓取位置的水平向量（实验 8 和 `student_starts.py` 用的同一个量）。teacher 单独运行时不减小它：开始抓时的偏差与开局时相同；它的成功率随偏差下降，10 mm 以内 90%，20–30 mm 是 60%，30–50 mm 是 18%（留出场景 796 个状态，探索性统计）。所以评估除了按塔里的箱子数分（`stages`），还按开局偏差分档（`offsets`，同时给出开始抓时剩下的偏差 `grasp_offset`）。
+- **第一次运行 `lift/`（2026-11-26，750 轮里做到 420 轮后按用户要求停止）**：残差每步最多改动作范围的 0.2 倍（腕部 3 mm），奖励没有对位项。留出状态上的成功率停在 75–79%，与 teacher 的 75% 分不开；残差没有减小对位偏差。
+- 评估一个权重：`python scripts/test/evaluate_expert.py --starts $S/val --residual 名字=<权重> [--per-stage 120]`。默认用全部留出状态（2657 个，8 个进程约 6 分钟）；`--per-stage 120` 是训练日志里用的那 480 个，结果与日志一致。Experiment 实验 9 的表用的是全部留出状态：teacher 67%，残差专家 93%。
+- **第一阶段的里程碑（用户 2026-11-26 定）**：`outputs/train/residual-teacher/milestone-stage1-lift/policy.pt`，同目录的 `milestone.json` 记着来历、设置和评估结果。留出状态上（480 个，每类 120 个）的成功率：teacher 单独 71%，残差专家 94%；按塔里已有 0、1、2、3 个箱子是 93%、85%、97%、99%（teacher 60%、59%、79%、85%）；按开局偏差 0–10、10–20、20–30、30–50 mm 是 98%、93%、97%、85%（teacher 93%、80%、61%、12%）。它是第三次运行 `lift-noise3/` 的第 200 轮接着 `lift-noise3-z/` 训练到第 500 轮的权重。里程碑起初是第 400 轮；在全部 2657 个留出状态上第 500 轮更好（93% 对 90%），用户定换成第 500 轮，三个权重的比较在里程碑目录的 `evaluation-all-held-out-states.md`。
+- **两次设置问题，新的运行不要重犯**：腕部的探索噪声按毫米算太小时（每步 0.75 mm），对位奖励的信号被"抬没抬起来"的波动淹没，残差学不会纠偏；水平方向要 3 mm 左右。高度方向 0.75 mm 时学不会"先抬手"，加到 2 mm 后手已在低处、偏差又大的状态才开始改善。训练时每 100 轮看一次按偏差分档的评估和残差实际输出的腕部步长，发现是设置问题就停下重跑（用户 2026-11-26 的要求）。
+- **第二次运行 `lift-align/`（用户 2026-11-26 定）**改了两处：奖励加一项对位偏差（势函数，权重 20，偏差超过 50 mm 按 50 mm 计，有箱子被抬起时为 0）；腕部的残差步长放大到每步 10 mm（动作范围的 2/3，与脚本下降时相同），手指仍是 0.2 倍，探索噪声按毫米算不变。残差的观测里也加了对位偏差。先跑 300 轮：**用户定的规则是 300 轮没有进展就停下来分析原因**。
+- teacher 单独从这些状态出发的成功率（留出场景，每类 80 个）：塔里已有 0、1、2、3 个时是 74%、62%、79%、85%，合计 75%。日志第一行的 `eval_teacher` 就是它（第二次运行起每类取 120 个）。
+- 日志在 `$L/lift/train-log.jsonl`，每轮一行；`eval` 是残差的均值动作（不加采样噪声）在留出状态上的结果。权重每 50 轮存一个 `iter-<n>.pt`，最后是 `policy.pt`，用 `residual_expert.load_residual` 读；`--init` 可以接着训练。
+- 耗时（4090 实测，8 个进程）：约 1200 控制步/秒；提取 300 条记录的开局状态约 5 分钟；一次评估（320 个 episode）约 35 秒。校准时学习率 3e-4、每轮 4096 步，17–43% 的样本超出裁剪范围，所以正式训练用 1e-4 和每轮 8192 步。驱动脚本和日志在 `$L/`。
+
+**2026-11-26 结束时的状态和下一步**（当天不再做实验）。用户定的顺序：打标签和探针 → 第二阶段的强化学习（同时写蒸馏要用的代码）→ 用完整的专家做一次闭环蒸馏。计划写在 Experiment 第 2.3 节，这里是代码和数据停在哪里。
+
+- 说"专家"时指残差专家（冻结的 teacher 加残差），不是脚本。
+- **已写好并通过单元测试、但还没有在真实数据上运行过**：`label_expert.py` 和 `residual_expert.ResidualExpert`。`tests/test_residual.py` 现在 9 个测试，其中两个验证专家的标签等于专家从该状态实际执行的 5 步动作、其余帧是 teacher 的标签。重构 `residual_expert.py` 之后已用 `evaluate_expert.py --per-stage 120` 复核：teacher 71%、第 400 轮 93%、第 500 轮 94%，与重构前逐项相同。
+- 打标签的命令（估计 8 个进程约 10 分钟，没有实测）：
+
+```bash
+R=dataset/student-rollouts-self-collected/bl-dagger-proprio-10k
+M=outputs/train/residual-teacher/milestone-stage1-lift/policy.pt
+python -m assignment.training.data.label_expert --data $R/train --residual $M --out dataset/dagger-self-collected/round2-expert/train
+python -m assignment.training.data.label_expert --data $R/val --residual $M --out dataset/dagger-self-collected/round2-expert/val
+```
+
+- **还没有写的**：
+  - 探针脚本。输入可以直接从打完标签的文件里取，不用回放：`latents`、`proprio`、`relative_pose`、`expert_obs`；标签是 `sample_kind == 3` 的帧的 `sample_labels[:, 0]`，同一帧的 teacher 标签在 `expert_teacher`（"只学 teacher 标签"能到的误差）。拟合可复用 `scripts/test/teacher_label_probe.py` 的 `fit`；腕部的水平方向和高度要分开报告。
+  - 策略的相对位姿输入（`policy.py` 现在只有 `proprio_dim`）、`finetune_dagger.py` 读 `relative_pose`、带这个输入的评估 agent（读仿真器真值，只作上界）。脚本示范那一半 batch 也要有相对位姿，要给 `dataset/script-demos-self-collected` 补算。
+  - 判断标准用的工具：让学生从留出的抓取前状态出发，量 150 步内抬起并保持 20 步的比例，与 `evaluate_expert.py` 用同一批状态（学生要渲染和编码，不能直接套 `GraspEnv`）。
+- 用户定的两点：闭环蒸馏先只做主实验，有明显提升再补对照；残差给标签的范围就是 `label_expert.py` 文档里写的那一段。
+- **上界是专家自己，不是实验 8**（用户 2026-11-26 指出）：实验 8 只把腕部的水平位置换成真值，残差专家修正全部 25 个动作值。整局的上界是完整的专家全程控制时的成绩，第二阶段做完后量。
+- **接触信息的扩充放在第二阶段**（用户 2026-11-26 想试方向和切向力）：现在记录函数 `privileged()` 只存法向力的大小（每个控制步 4 个箱子 × 6 个手部部位，见 Experiment 实验 9 的 11.2.1）。加入之前先做两个探针：在学生的闭环记录上用抬起时的特征预测会不会掉，比较加与不加；这些量能否从 proprio 还原。新的量在残差专家的观测函数里直接从仿真器的接触读（`mj_contactForce` 给出接触坐标系下的法向和两个切向分量），不要改 `privileged()` 的记录格式，否则已有记录的逐位核对会受影响。
+- 判断学没学会不看整局指标（余地太小，见 Experiment 2.3），看上面那个抬起的比例和开始抓时剩下的偏差。
 
 ## 6. 评估协议与已知情况
 
