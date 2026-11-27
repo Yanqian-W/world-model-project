@@ -38,6 +38,31 @@ cost) plus one more potential-based term:
 The info of a step carries `placed`, the number of boxes in the tower at the start state of the episode, `offset`,
 the length of the alignment error at the start state, and `grasp_offset`, its length at the last control step
 before two or more hand parts press a box for the first time (nan while that has not happened).
+
+PlaceEnv is the second stage, up to the box standing in the tower. It starts at the same states. An episode ends with
+  success     the tower (signals.tower) has one box more than at the start and no hand part touches a box, for
+              `hold` consecutive control steps
+  failure     a box falls to the ground
+  truncation  after `horizon` control steps (default 400; the scripted controller places a box in 370 on average)
+The reward has the carry level back. The hand is `carrying` from the moment a box has been lifted for `hold`
+consecutive control steps until fewer than two hand parts press a box (the definition of label_expert.py). While
+it is carrying,
+  the two alignment values of the observation hold the placement error: the horizontal vector from the box in the
+    hand to where it goes (the centre of the highest box of the structure, or the goal while the structure is
+    empty: the target of the carry level in signals.shaping_levels). This goes on while the box already stands on
+    the tower with the hand still on it; the alignment error would there point at the box in the hand and look
+    like a box to be grasped. In the first stage the values were zero while a box was lifted and an episode ended
+    with the `hold` steps, so a residual of the first stage sees nothing new before that and can be continued.
+    Both vectors say how far the thing that is being positioned is from where it has to be, which is the one
+    input a student gets for it.
+The alignment term of the reward counts until the first stable lift of the episode and is zero afterwards: after
+the release the nearest box left is far away, and the term would take back more than the placement gives
+(up to 20 * 0.1 against 20 * the height of a box).
+A success adds `success_bonus` to the reward of its last step. Without it the release pays little: the task
+progress of a box (20 * its height, 1.1 or 1.7) arrives when the hand lets go, and at that step the grasp and lift
+levels fall to zero and the reach level to the distance of the next box, about 2 together; the episode ends there,
+so what the reach level lost is not earned back.
+The info also carries `lift`: whether a box was lifted for `hold` consecutive control steps (the first stage's success).
 """
 import json
 from pathlib import Path
@@ -56,6 +81,7 @@ from assignment.training.data.teacher import load_bc
 FORCE_SCALE, FORCE_CLIP = .05, 5.
 ALIGN_CAP = 2*RADIUS
 OBS_DIM = FEATURES+RAW_ACTION_DIM+24+2
+HORIZONS = dict(lift=150, place=400)                             # longest episode of the two stages, control steps
 STUDENT_HORIZON = 1795
 WRIST = 3
 
@@ -87,6 +113,20 @@ def alignment_error(env, offsets):
         return None
     error = row['object_pose'][:, :2]-offsets-sim.data.qpos[sim.qids[:2]]
     return error[np.where(rest, np.linalg.norm(error, axis=1), np.inf).argmin()]
+
+
+def placement_error(env):
+    """The horizontal vector from the box in the hand (pressed by two or more hand parts, not in the structure) to
+    where it goes: the centre of the highest box of the structure, or the goal while the structure is empty (the
+    target of signals.shaping_levels' carry level). None when the hand presses no such box."""
+    row = env.env.history[-1]
+    held = (row_hand_parts(row)[0] >= 2) & ~env.members & (row['object_ground_contacts'] == 0)
+    if not held.any():
+        return None
+    centres, top = row['object_pose'][:, :2], row['object_bounds'][:, 1, 2]
+    target = centres[env.members][np.argmax(top[env.members])] if env.members.any() else np.asarray(env.goal)
+    error = target-centres[held]
+    return error[np.linalg.norm(error, axis=1).argmin()]
 
 
 def expert_observation(model, features, base, row, error):
@@ -162,7 +202,7 @@ class GraspEnv:
     one for `scene_episodes` episodes, because building a new scene takes about as long as 50 control steps.
     """
 
-    def __init__(self, starts, teacher, seed, horizon=150, hold=20, grasp_parts=5, shaping=(2., 1., 5., 0.), align_weight=20.,
+    def __init__(self, starts, teacher, seed, horizon=HORIZONS['lift'], hold=20, grasp_parts=5, shaping=(2., 1., 5., 0.), align_weight=20.,
                  scale=(2/3, .2), gamma=.995, scene_episodes=4):
         torch.set_num_threads(1)
         self.starts = list_starts(starts, horizon)
@@ -220,8 +260,19 @@ class GraspEnv:
     def _level(self):
         return 0. if self.error is None else -min(float(np.linalg.norm(self.error)), ALIGN_CAP)
 
+    def _seen(self):
+        return self.error
+
     def observation(self):
-        return expert_observation(self.model, self.obs, self.base, self.env.env.history[-1], self.error)
+        return expert_observation(self.model, self.obs, self.base, self.env.env.history[-1], self._seen())
+
+    def _done(self, row, info):
+        """Whether the step that led to the simulator row `row` (StackTaskEnv info `info`) reached the goal of the episode."""
+        self.held = self.held+1 if row_lifted(row).any() else 0
+        return self.held >= self.hold
+
+    def _info(self):
+        return {}
 
     def step(self, residual):
         action = np.clip(self.base+self.scale*np.clip(residual, -1, 1), -1, 1).astype(np.float32)
@@ -234,25 +285,59 @@ class GraspEnv:
         if np.isnan(self.grasp_offset) and before is not None and (row_hand_parts(row)[0] >= 2).any():
             self.grasp_offset = float(np.linalg.norm(before))
         lifted = bool(row_lifted(row).any())
-        self.held = self.held+1 if lifted else 0
-        success = self.held >= self.hold
+        success = self._done(row, info)
         terminated = terminated or success
         truncated = not terminated and (truncated or self.t >= self.horizon)
         self.base = self._teacher()
         return self.observation(), float(reward), terminated, truncated, dict(
             success=success, lifted=lifted, ground=bool(info['ground']), grasp=float(self.env.levels[1]), placed=self.placed,
-            offset=self.offset, grasp_offset=self.grasp_offset)
+            offset=self.offset, grasp_offset=self.grasp_offset, **self._info())
 
     def close(self):
         self.env.close()
+
+
+class PlaceEnv(GraspEnv):
+    """One grasp and placement of the residual expert from a start state of the student (see the module docstring)."""
+
+    def __init__(self, starts, teacher, seed, horizon=HORIZONS['place'], shaping=(2., 1., 5., 2.), success_bonus=2., **kwargs):
+        super().__init__(starts, teacher, seed, horizon=horizon, shaping=shaping, **kwargs)
+        self.success_bonus = success_bonus
+
+    def reset(self, start=None):
+        self.lift, self.carrying, self.rest = False, False, 0
+        return super().reset(start)
+
+    def _level(self):
+        return 0. if self.lift else super()._level()
+
+    def _seen(self):
+        return placement_error(self.env) if self.carrying else self.error
+
+    def _done(self, row, info):
+        self.lift = super()._done(row, info) or self.lift
+        self.carrying = bool((row_hand_parts(row)[0] >= 2).any()) and (self.carrying or self.held >= self.hold)
+        self.rest = self.rest+1 if info['placed'] >= 1 and row['object_hand_contacts'].sum() == 0 else 0
+        return self.rest >= self.hold
+
+    def _info(self):
+        return dict(lift=self.lift)
+
+    def step(self, residual):
+        obs, reward, terminated, truncated, info = super().step(residual)
+        return obs, reward+self.success_bonus*info['success'], terminated, truncated, info
+
+
+ENVS = dict(lift=GraspEnv, place=PlaceEnv)
 
 
 class ResidualExpert:
     """The trained expert as a policy on any state of a scene: the teacher plus the mean action of a residual.
 
     teacher, residual: checkpoints; offsets: (boxes, 2) horizontal wrist offsets of the scripted grasps of the scene
-    (student_starts.pregrasp_constants). The residual was trained from the states in which a hand comes down on a
-    box up to a stable lift, so it is only meaningful there; the caller decides where to ask it.
+    (student_starts.pregrasp_constants). A residual of the first stage was trained from the states in which a hand
+    comes down on a box up to a stable lift, one of the second stage (train_residual.py --stage place) up to the
+    box standing in the tower; it is only meaningful there, and the caller decides where to ask it.
     """
 
     def __init__(self, teacher, residual, offsets):
@@ -260,6 +345,9 @@ class ResidualExpert:
         self.model, _ = load_bc(teacher)
         self.net, info = load_residual(residual)
         self.scale, self.offsets = wrist_finger(info['scale']), offsets
+        if info.get('stage', 'lift') != 'lift':                          # checkpoints of the first stage predate `stage`
+            raise NotImplementedError('block() gives the observation of the first stage; a residual of the second stage '
+                                      'needs the carrying state of PlaceEnv')
 
     def teacher_block(self, env):
         """The teacher's next STRIDE actions at the state of the StackTaskEnv `env`; the simulator is not stepped."""

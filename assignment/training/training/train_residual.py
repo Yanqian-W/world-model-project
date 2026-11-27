@@ -3,8 +3,11 @@
 The expert is the frozen privileged teacher plus a residual on all 25 action values
 (assignment/training/data/residual_expert.py). Every training episode starts at a state that a closed-loop run of
 the student went through while its hand came down on a box (student_starts.py), and from there the expert acts:
-the student provides the start states, the expert's own rollouts are the training data. This first stage trains
-up to a stable lift (GraspEnv).
+the student provides the start states, the expert's own rollouts are the training data. --stage lift trains up to
+a stable lift (GraspEnv), --stage place up to the box standing in the tower (PlaceEnv; give it the carry weight,
+--shaping 2 1 5 2; --success-bonus is its reward for a success; --init continues the first
+stage's residual). The log of --stage place also has `lift`, the share of episodes with a stable lift, and
+`carrying`, the share that end with a box still lifted.
 
 --workers processes each run one GraspEnv on the CPU and sample --steps-per-worker control steps per iteration
 with the current residual; the update runs on --device. A time-limit truncation bootstraps from the value of the
@@ -40,14 +43,14 @@ import numpy as np
 import torch
 
 
-def work(conn, starts, val_starts, teacher, seed, env_kwargs, net_kwargs):
+def work(conn, starts, val_starts, teacher, seed, stage, env_kwargs, net_kwargs):
     """One worker: a training env and an evaluation env; answers 'rollout' and 'eval' requests until 'close'."""
     os.environ.setdefault('MUJOCO_GL', 'egl')
     os.environ.setdefault('PYOPENGL_PLATFORM', 'egl')
-    from assignment.training.data.residual_expert import GraspEnv, Residual
+    from assignment.training.data.residual_expert import ENVS, Residual
     torch.set_num_threads(1)
     torch.manual_seed(seed)
-    env, val = GraspEnv(starts, teacher, seed, **env_kwargs), GraspEnv(val_starts, teacher, seed, **env_kwargs)
+    env, val = ENVS[stage](starts, teacher, seed, **env_kwargs), ENVS[stage](val_starts, teacher, seed, **env_kwargs)
     net = Residual(**net_kwargs)
     obs, ret, length = env.reset(), 0., 0
     while True:
@@ -98,12 +101,14 @@ OFFSETS_MM = (0, 10, 20, 30, 50)
 
 def summary(rows):
     """Means over episodes; the success rate by the number of boxes in the tower at the start, and by the alignment
-    error at the start with the median alignment error left when the grasp begins (None if no grasp began)."""
+    error at the start with the median alignment error left when the grasp begins (None if no grasp began). With
+    --stage place also `lift`, the share of episodes with a stable lift, and `carrying`, the share that end with a box lifted."""
     stages = {int(k): [r for r in rows if r['placed'] == k] for k in sorted({r['placed'] for r in rows})}
     offsets = {f'{a}-{b}': [r for r in rows if a <= r['offset']*1e3 < b] for a, b in zip(OFFSETS_MM[:-1], OFFSETS_MM[1:])}
     left = lambda part: [r['grasp_offset']*1e3 for r in part if not np.isnan(r['grasp_offset'])]
     return dict(episodes=len(rows), success=mean(rows, 'success'), ret=mean(rows, 'ret'), length=mean(rows, 'length'),
                 grasp=mean(rows, 'grasp'), ground=mean(rows, 'ground'),
+                **(dict(lift=mean(rows, 'lift'), carrying=mean(rows, 'lifted')) if 'lift' in rows[0] else {}),
                 stages={k: dict(episodes=len(part), success=mean(part, 'success')) for k, part in stages.items()},
                 offsets={k: dict(episodes=len(part), success=mean(part, 'success'),
                                  grasp_offset=float(np.median(left(part))) if left(part) else None)
@@ -120,13 +125,15 @@ def main():
     p.add_argument('--iterations', type=int, default=1000)
     p.add_argument('--workers', type=int, default=8)
     p.add_argument('--steps-per-worker', type=int, default=512)
-    p.add_argument('--horizon', type=int, default=150, help='Longest episode in control steps')
+    p.add_argument('--stage', choices=('lift', 'place'), default='lift', help='Train up to a stable lift, or up to the box in the tower')
+    p.add_argument('--horizon', type=int, help='Longest episode in control steps; default: 150 for --stage lift, 400 for place')
     p.add_argument('--hold', type=int, default=20, help='Control steps a box has to stay lifted for a success')
     p.add_argument('--grasp-parts', type=int, default=5, help='Hand parts on a box for the full grasp level')
     p.add_argument('--shaping', type=float, nargs=4, default=(2., 1., 5., 0.), help='Weights of the reach, grasp, lift, carry levels')
     p.add_argument('--scale', type=float, nargs=2, default=(2/3, .2),
                    help='Residual step of the wrist values and of the finger values, as fractions of the action range')
     p.add_argument('--align-weight', type=float, default=20., help='Weight of the alignment term of the reward')
+    p.add_argument('--success-bonus', type=float, default=2., help='--stage place: reward added at a success')
     p.add_argument('--width', type=int, default=256)
     p.add_argument('--log-std', type=float, nargs=3, default=(-1.2, -2.6, -1.4),
                    help='Initial log standard deviation of the residual: horizontal wrist values, wrist height, finger '
@@ -149,11 +156,15 @@ def main():
     args = p.parse_args()
     if args.reset_log_std and not args.init:
         p.error('--reset-log-std needs --init')
-    from assignment.training.data.residual_expert import Residual, list_starts, save_residual
+    from assignment.training.data.residual_expert import HORIZONS, Residual, list_starts, save_residual
+    if args.horizon is None:
+        args.horizon = HORIZONS[args.stage]
     torch.manual_seed(args.seed)
     args.out.mkdir(parents=True, exist_ok=True)
     env_kwargs = dict(horizon=args.horizon, hold=args.hold, grasp_parts=args.grasp_parts, shaping=tuple(args.shaping),
                       align_weight=args.align_weight, scale=tuple(args.scale), gamma=args.gamma)
+    if args.stage == 'place':
+        env_kwargs['success_bonus'] = args.success_bonus
     net_kwargs = dict(width=args.width, log_std=tuple(args.log_std))
     net = Residual(**net_kwargs).to(args.device)
     opt = torch.optim.Adam(net.parameters(), lr=args.lr, eps=1e-5)
@@ -178,7 +189,7 @@ def main():
     for w in range(args.workers):
         here, there = ctx.Pipe()
         procs.append(ctx.Process(target=work, args=(there, str(args.starts), str(args.val_starts), args.teacher,
-                                                    args.seed*1000+w+first, env_kwargs, net_kwargs), daemon=True))
+                                                    args.seed*1000+w+first, args.stage, env_kwargs, net_kwargs), daemon=True))
         procs[-1].start()
         pipes.append(here)
 
@@ -194,7 +205,7 @@ def main():
         return summary([r for part in ask('eval', lambda i: dict(weights=w, starts=held_out[i::args.workers])) for r in part])
 
     info = lambda it: dict(iteration=it, optimizer=opt.state_dict(), args={k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
-                           scale=tuple(args.scale), teacher=args.teacher)
+                           scale=tuple(args.scale), teacher=args.teacher, stage=args.stage)
     log = (args.out/'train-log.jsonl').open('a')
     start, steps = time.time(), first*args.workers*args.steps_per_worker
     for it in range(first, args.iterations+1):

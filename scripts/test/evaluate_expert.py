@@ -19,6 +19,10 @@ Tables (Markdown):
 With --per-stage N the start states are the ones train_residual.py evaluates on with --eval-episodes N; by default
 every held-out state is used.
 
+--stage place runs PlaceEnv (up to the box standing in the tower; success is that) and adds a table of how the
+episodes go: a stable lift at some time (the first stage's success), a box on the ground, a box still lifted when
+the episode is cut off, and the mean length in control steps.
+
   python scripts/test/evaluate_expert.py --starts dataset/student-starts-self-collected/bl-dagger-proprio-10k/val \\
       --residual 里程碑=outputs/train/residual-teacher/milestone-stage1-lift/policy.pt --per-stage 120
 """
@@ -43,14 +47,14 @@ def init_worker():
 
 def run(job):
     """One dict per (start state, policy): the outcome of the episode and what the residual does at the start."""
-    starts, teacher, policies, part = job
+    starts, teacher, policies, part, stage = job
     import torch
-    from assignment.training.data.residual_expert import GraspEnv, load_residual
+    from assignment.training.data.residual_expert import ENVS, load_residual
     from assignment.training.data.signals import row_hand_parts
-    if (starts, teacher) not in _env:
+    if (starts, teacher, stage) not in _env:
         _env.clear()
-        _env[starts, teacher] = GraspEnv(starts, teacher, 0)
-    env = _env[starts, teacher]
+        _env[starts, teacher, stage] = ENVS[stage](starts, teacher, 0)
+    env = _env[starts, teacher, stage]
     nets = {name: load_residual(path)[0] if path else None for name, path in policies}
     out = []
     for start in part:
@@ -74,7 +78,8 @@ def run(job):
                     contact = env.t
                 done = terminated or truncated
             out.append(dict(policy=name, success=info['success'], placed=info['placed'], offset=info['offset'],
-                            grasp_offset=info['grasp_offset'], contact=contact, **first))
+                            grasp_offset=info['grasp_offset'], contact=contact, steps=env.t, ground=info['ground'],
+                            carrying=info['lifted'], lift=info['lift'] if stage == 'place' else info['success'], **first))
     return out
 
 
@@ -87,12 +92,14 @@ def main():
     p.add_argument('--starts', type=Path, required=True, help='Held-out start states (student_starts.py)')
     p.add_argument('--residual', nargs='*', default=[], help='name=checkpoint of a residual (train_residual.py)')
     p.add_argument('--teacher', default='checkpoints/bc/step-050000.pt')
+    p.add_argument('--stage', choices=('lift', 'place'), default='lift')
     p.add_argument('--per-stage', type=int, help='Use the start states of train_residual.py --eval-episodes N instead of all')
     p.add_argument('--workers', type=int, default=8)
     p.add_argument('--out', type=Path, help='Also write every episode to this JSON file')
     args = p.parse_args()
-    from assignment.training.data.residual_expert import list_starts
-    states = [(f, int(i), int(k)) for f, (_, keep, placed) in enumerate(list_starts(args.starts, 150)) for i, k in zip(keep, placed)]
+    from assignment.training.data.residual_expert import HORIZONS, list_starts
+    states = [(f, int(i), int(k)) for f, (_, keep, placed) in enumerate(list_starts(args.starts, HORIZONS[args.stage]))
+              for i, k in zip(keep, placed)]
     chosen = [(f, i) for f, i, _ in states]
     if args.per_stage:
         chosen = []
@@ -100,7 +107,7 @@ def main():
             part = [(f, i) for f, i, k in states if k == stage]
             chosen += [part[i] for i in np.unique(np.linspace(0, len(part)-1, args.per_stage).astype(int))]
     policies = [('teacher 单独', None)]+[tuple(item.split('=')) for item in args.residual]
-    jobs = [(str(args.starts), args.teacher, policies, chosen[w::args.workers]) for w in range(args.workers)]
+    jobs = [(str(args.starts), args.teacher, policies, chosen[w::args.workers], args.stage) for w in range(args.workers)]
     with ProcessPoolExecutor(args.workers, mp_context=mp.get_context('spawn'), initializer=init_worker) as pool:
         rows = [r for part in pool.map(run, jobs) for r in part]
     if args.out:
@@ -115,6 +122,17 @@ def main():
     print('| 状态数 | ' + f'{len(chosen)} | ' + ' | '.join(str(sum(r['placed'] == k for r in of[names[0]])) for k in stages) + ' |')
     for name in names:
         print(f'| {name} | {rate(of[name])} | ' + ' | '.join(rate([r for r in of[name] if r['placed'] == k]) for k in stages) + ' |')
+    if args.stage == 'place':
+        share = lambda part, key: f"{np.mean([r[key] for r in part]):.0%}"
+        print('\n| | 放好 | 抬稳过 | 有箱子掉到地上 | 结束时还举着箱子 | 平均步数 |')
+        print('|---|---|---|---|---|---|')
+        for name in names:
+            part = of[name]
+            print(f"| {name} | {rate(part)} | {share(part, 'lift')} | {share(part, 'ground')} | {share(part, 'carrying')} | "
+                  f"{np.mean([r['steps'] for r in part]):.0f} |")
+        for name in names:
+            print(f'\n{name}：抬稳过的 episode 里放好的比例，按塔里已有的箱子数：'
+                  + '，'.join(f"{k} 个 {rate([r for r in of[name] if r['placed'] == k and r['lift']])}" for k in stages))
     bins = list(zip(OFFSETS_MM[:-1], OFFSETS_MM[1:]))
     inside = lambda r, a, b: a <= r['offset']*1e3 < b
     left = lambda part: [r['grasp_offset']*1e3 for r in part if not np.isnan(r['grasp_offset'])]

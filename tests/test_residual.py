@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 from assignment.training.data.cache import STRIDE
 from assignment.training.data.label_expert import EXPERT, label
 from assignment.training.data.label_teacher import TEACHER
-from assignment.training.data.residual_expert import OBS_DIM, GraspEnv, Residual, save_residual
+from assignment.training.data.residual_expert import OBS_DIM, GraspEnv, PlaceEnv, Residual, save_residual
 from assignment.training.data.scripted import ScriptedStackPolicy
 from assignment.training.data.signals import shaping_levels
 from assignment.training.data.student_starts import RADIUS, extract
@@ -161,6 +161,28 @@ class StartStates(unittest.TestCase):
         first = np.concatenate([teacher.action(env.env, 0)[0] for _ in range(STRIDE)])
         env.close()
         np.testing.assert_array_equal(d['sample_labels'][0, 0], first)
+
+    def test_the_second_stage_is_the_first_until_a_box_is_lifted(self):
+        place = PlaceEnv(self.env.starts[0][0].parents[1], self.teacher, 0, horizon=30, shaping=(2., 1., 5., 0.))
+        np.testing.assert_array_equal(place.reset((0, 0)), self.env.reset((0, 0)))
+        for _ in range(2*STRIDE):
+            a, b = place.step(np.zeros(25, np.float32)), self.env.step(np.zeros(25, np.float32))
+            self.assertFalse(b[4]['lifted'])
+            np.testing.assert_array_equal(a[0], b[0])
+            self.assertEqual(a[1:4], b[1:4])
+            self.assertFalse(a[4]['lift'])
+        place.close()
+
+    def test_the_second_stage_drops_the_alignment_term_after_a_stable_lift_and_ends_once_the_hand_is_off(self):
+        place = PlaceEnv(self.env.starts[0][0].parents[1], self.teacher, 0, horizon=30)
+        place.reset((0, 0))
+        self.assertLess(place._level(), 0)
+        place.lift = True
+        self.assertEqual(place._level(), 0)
+        place.rest = place.hold-1                            # one more step with the box counted as placed ends the episode
+        row, info = place.env.env.history[-1], dict(placed=1)
+        self.assertEqual(place._done(row, info), row['object_hand_contacts'].sum() == 0)
+        place.close()
 
     def test_a_sampled_start_is_one_of_the_saved_states(self):
         self.env.reset()
