@@ -14,6 +14,9 @@
   proprio           one-sample policy without planning whose observation also includes the 75-D
                     proprioception (assignment/training/planning/proprio_agent.py); for policies
                     fine-tuned with finetune_policy.py --proprio
+  command           one-sample policy without planning that also reads the agent's memory of its own commands
+                    (assignment/training/planning/command_agent.py); for policies fine-tuned with
+                    finetune_dagger.py --command. Reads only the frames, as the evaluated agent must
   align_oracle      as proprio, but while the hand comes down on a box the horizontal part of the wrist
                     action is replaced by the scripted controller's step to its grasp pose of that box:
                     the upper bound for grasp alignment
@@ -29,6 +32,7 @@ from assignment.training.data.cache import RAW_ACTION_DIM, STRIDE
 from assignment.training.data.signals import row_lifted, tower
 from assignment.training.data.student_starts import pregrasp_box, pregrasp_constants
 from assignment.training.planning.agent import GoalPlanningAgent, LatentPolicyAgent
+from assignment.training.planning.command_agent import CommandPolicyAgent
 from assignment.training.planning.proprio_agent import ProprioPolicyAgent
 from assignment.training.planning.relocalize import RelocalizingPlanningAgent
 
@@ -65,7 +69,7 @@ class DiagnosticAgent(GoalPlanningAgent):
             pctx = [self.history[0]]*(self.policy.cfg.context-len(self.history))+self.history
             n = self.candidates
             blocks = self.policy.sample(torch.stack(pctx)[None].expand(n, -1, -1), self.generate, self.n_steps,
-                                        self.lag, self.generator)
+                                        self.lag, self.generator, noise=self.noise)
             past = self.executed[len(self.executed)-len(self.frames)+1:] if len(self.frames) > 1 else []
             acts = torch.cat([torch.stack(past)[None].expand(n, -1, -1), blocks], 1) if past else blocks
             with self._autocast():
@@ -341,4 +345,5 @@ class AlignOracleAgent(ProprioPolicyAgent):
 
 VARIANTS = dict(switch=SwitchAgent, sim=SimSelectionAgent, reloc=RelocalizingPlanningAgent,
                 takeover=TeacherTakeoverAgent, takeover_planner=PlannerTakeoverAgent,
-                takeover_script=ScriptTakeoverAgent, proprio=ProprioPolicyAgent, align_oracle=AlignOracleAgent)
+                takeover_script=ScriptTakeoverAgent, proprio=ProprioPolicyAgent, align_oracle=AlignOracleAgent,
+                command=CommandPolicyAgent)

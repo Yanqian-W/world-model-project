@@ -7,6 +7,13 @@ finetune_policy.py --proprio), normalized with the checkpoint's statistics. With
 is added to an image-only --init, as in finetune_policy.py: its embedding starts at zero, so the policy starts as
 --init, and it is normalized with the statistics of --data.
 
+With --command the added input is instead the agent's memory of its own commands: the change of the commanded
+targets since the start of the episode, replayed from the executed actions (assignment/training/data/command_memory.py,
+25 dims). It is the input an agent may use at test time, which reads only the camera frames (Experiment 1.2); the
+policy is evaluated with assignment/training/planning/command_agent.py. It goes through the same embedding as the
+proprioception (PolicyConfig.proprio_dim); the checkpoint's info records extra_input='command' and its statistics
+command_mean, command_std. An --init with that input keeps it.
+
   --data DIR --val-data DIR     scripted demonstrations of assignment.training.data.collect_script
   --dagger DIR [DIR ...]        frames labelled by assignment.training.data.collect_dagger
   --dagger-fraction F [F ...]   fraction of every batch drawn from each --dagger directory (one value per
@@ -35,7 +42,8 @@ import time
 import numpy as np
 import torch
 
-from assignment.training.training.finetune_policy import EpisodeData, evaluate
+from assignment.training.data.command_memory import from_env
+from assignment.training.training.finetune_policy import EpisodeData, command_inputs, evaluate, use_command
 from assignment.training.training.jepa import amp_dtype, autocast
 from assignment.training.training.policy import DFPolicy, PolicyConfig, save_policy
 
@@ -77,6 +85,13 @@ class DaggerData:
         return z[:, None], self.actions[g].float(), self.mask[g], self.proprio[g]
 
 
+def episode_files(roots):
+    files = sorted(f for root in roots for f in Path(root).glob('episodes/*.npz'))
+    if not files:
+        raise FileNotFoundError(f'no episodes in {roots}')
+    return files
+
+
 class Mixture:
     """Batches with a fixed fraction from each of `extra`; the rest comes from `base`."""
 
@@ -93,6 +108,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--init', type=Path, required=True, help='Policy checkpoint to start from; its inputs are kept')
     p.add_argument('--proprio', action='store_true', help='Add the proprioception input to an image-only --init')
+    p.add_argument('--command', action='store_true',
+                   help='Add the command-change input (command_memory.py) to an image-only --init')
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--data', type=Path, required=True, help='Scripted demonstrations (train)')
     p.add_argument('--val-data', type=Path, required=True, help='Scripted demonstrations (validation)')
@@ -119,22 +136,44 @@ def main():
     ckpt = torch.load(args.init, map_location=device, weights_only=False)
     base = dict(ckpt['info'])
     cfg = PolicyConfig(**ckpt['config'])
-    if args.proprio and cfg.proprio_dim:
-        raise SystemExit(f'{args.init} already takes proprioception; drop --proprio')
+    if args.proprio and args.command:
+        raise SystemExit('give --proprio or --command, not both')
+    if (args.proprio or args.command) and cfg.proprio_dim:
+        raise SystemExit(f'{args.init} already has an extra input; drop --proprio/--command')
+    command = args.command or base.get('extra_input') == 'command'
     # without statistics of its own (image-only --init) EpisodeData z-scores the proprioception with those of --data
-    stats = dict(mean=base['proprio_mean'], std=base['proprio_std']) if cfg.proprio_dim else None
+    stats = dict(mean=base['proprio_mean'], std=base['proprio_std']) if cfg.proprio_dim and not command else None
     train = EpisodeData(args.data, base, cfg.horizon, device, proprio_stats=stats)
     stats = train.proprio_stats
     if args.proprio:
         cfg.proprio_dim = train.proprio.size(1)
         base.update(proprio_mean=stats['mean'], proprio_std=stats['std'])
-    use_proprio = cfg.proprio_dim > 0
     rounds = [DaggerData([d], base, cfg.horizon, device, stats) for d in args.dagger]
-    batches = Mixture(train, rounds, args.dagger_fraction)
     # the same metrics on a fixed batch of each set
     evals = dict(eval=EpisodeData(args.val_data, base, cfg.horizon, device, proprio_stats=stats),
-                 eval_train=train, eval_dagger=DaggerData(args.dagger_val, base, cfg.horizon, device, stats),
+                 eval_dagger=DaggerData(args.dagger_val, base, cfg.horizon, device, stats),
                  eval_dagger_train=DaggerData(args.dagger, base, cfg.horizon, device, stats))
+    if command:
+        from cube_pick.varied_boxes import VariedBoxEnv
+        env = VariedBoxEnv(seed=0)
+        memory = from_env(env)
+        env.close()
+        if args.command:
+            change = command_inputs(episode_files([args.data]), False, memory)
+            cfg.proprio_dim = change.shape[1]
+            base.update(extra_input='command', command_mean=change.mean(0).tolist(),
+                        command_std=np.maximum(change.std(0), 1e-3).tolist())
+        cstats = dict(mean=base['command_mean'], std=base['command_std'])
+        use_command(train, episode_files([args.data]), False, memory, cstats)
+        use_command(evals['eval'], episode_files([args.val_data]), False, memory, cstats)
+        for r, d in zip(rounds, args.dagger):
+            use_command(r, episode_files([d]), True, memory, cstats)
+        use_command(evals['eval_dagger'], episode_files(args.dagger_val), True, memory, cstats)
+        use_command(evals['eval_dagger_train'], episode_files(args.dagger), True, memory, cstats)
+    use_proprio = cfg.proprio_dim > 0
+    evals = dict(eval=evals['eval'], eval_train=train, eval_dagger=evals['eval_dagger'],
+                 eval_dagger_train=evals['eval_dagger_train'])
+    batches = Mixture(train, rounds, args.dagger_fraction)
     sizes = dict(train_episodes=train.episodes, train_anchors=len(train.anchors),
                  val_episodes=evals['eval'].episodes, val_anchors=len(evals['eval'].anchors),
                  dagger_episodes=[r.episodes for r in rounds], dagger_frames=[len(r.z) for r in rounds],

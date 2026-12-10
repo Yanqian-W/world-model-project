@@ -1,131 +1,53 @@
-# 交接说明（2026-11-27）
+# 交接说明（2026-12-08 起，2026-12-10 更新）
 
-写给下一次接手的 agent。现状和结论以 [Experiment.md](Experiment.md) 第 2 节为准，约定、环境和命令以 [AGENTS.md](../../AGENTS.md) 为准；本文只放接下来要用、而那两处没有的信息。2026-11-21 的旧交接说明已被取代，需要时看 git 历史。
+写给下一次接手的 agent。结论和考虑方向以 [Experiment.md](Experiment.md) 为准，约定和命令以 [AGENTS.md](../../AGENTS.md) 为准。旧的文档在 [archive/](archive/)，后缀 `_20261208`；它们只作背景，不作为计划。
 
 ## 1. 现在在哪里
 
-路线：在学生到达的状态上用强化学习给 teacher 训练残差（专家），再蒸馏回学生。说"专家"时指残差专家，不是脚本。
+- 2026-12-08 重新开始，用户定的范围：
+  - 评估时读完整 proprio 的策略和在它们上做的实验作废；
+  - 在 baseline 上只用脚本示范微调的结果作废，不再拿它当对照；
+  - DAgger 暂不考虑；
+  - 数据重新选。
+- 新方法只和 GCP 上跑过的 baseline 配对比较：100 个场景、采样 seed 0、无规划；现在的对照是采样噪声 0 的结果（1.52，`outputs/eval/gcp/n100/baseline-noise0/`）。没有用户授权不重跑对照，换驱动、换机器也不重跑；最后整理报告时再请示（用户 2026-12-10 定）。
+- 已完成 Experiment 实验 1（baseline 的数据、按箱子看失败、采样噪声）和 5.1 节（固定顺序和抓法后的脚本）。用户已定：评估都用采样噪声 0（`"noise": 0`），新示范的专家用按格子顺序（`--order-rule slot`）加统一抓法（`--full-grip`）。
+- 方案在 Experiment 3.1 节，用户 2026-12-09 批准：T1、T2、T3 三组一个接一个做，有效的改动保留，无效的记进 Experiment 2.4 节并去掉。用到的代码：
+  - `collect_script.py --order-rule slot --full-grip`；
+  - `finetune_policy.py` 的 `--min-placed 4`（只用放满的 episode）、`--scratch`（从头训练，配置和归一化沿用 `--init`，EMA 按 `train_policy.py` 预热）、`--command`（25 维指令目标变化量输入，评估用 `--kind command`）。
+- 示范已采完（2026-12-10）：`dataset/script-demos-slot-self-collected/`，训练划分 3000 条、验证划分 300 条，放满 4 个的比例分别是 94.3%、94.7%；回放 6 条，位姿、放置数与记录一致。
+- 方案 3.1 的三组都已完成（2026-12-10，Experiment 5.2–5.4 节），都与对照配对，100 个场景、采样噪声 0：
+  - T1：从 baseline 微调，1.52 → 1.91，显著，保留。权重 `outputs/train/ft-slot-10k/policy.pt`，评估 `outputs/eval/gcp/n100/ft-slot-10k-noise0/`。
+  - T2：从头训练，1.45，比 T1 显著更低，去掉。`outputs/train/scratch-slot-50k/`，评估 `outputs/eval/gcp/n100/scratch-slot-50k-noise0/`。
+  - T3：从 T1 继续训练，加指令目标变化量，1.93，与 T1 差别不显著；按规则本应选它，用户决定不保留（变化量只靠示范学不会，等用学生自己状态的数据时再加），**之后从 T1 出发**。权重 `outputs/train/t3-command-10k/policy.pt`（评估要 `--kind command`），评估 `outputs/eval/gcp/n100/t3-command-10k-noise0/`。
+- T1、T3 的失败分析（Experiment 5.5 节）：带事件记录和箱子真值的评估在 `outputs/diagnosis/gcp/t3-command-10k/`（`--variant command`）和 `outputs/diagnosis/gcp/ft-slot-10k/`，离塔分类在各自的 `tower_departures.json`。A（一次执行 2、4、8 块）都没有提高（Experiment 6.1 节）。结论是第 2 个往塔上放时水平偏了而掉落，放稳 2 个后有一半 episode 停手；放好的箱子很少被碰掉；官方峰值里有短暂计数。
+- 方案 3.2（不让学生停在示范的等待里）用户 2026-12-10 批准：先做 A（T3 一次执行 2、4、8 块，只评估，输出 `outputs/eval/gcp/n100/t3-command-10k-execute<k>-noise0/`，驱动在 `outputs/eval/gcp/n100/t3-execute/`），再做 B（训练时剪掉示范的 settle 阶段，从 T1 继续训练 1 万步）。A 没有提高；做 B 之前先在 T3 执行 8 块上跑带事件记录的评估（`outputs/diagnosis/gcp/t3-command-10k-execute8/`），看停手是否减少，再由用户决定做不做 B。执行 8 块时放好后的停手几乎消失，但抓取变差（Experiment 6.1 节）。B（`outputs/train/ft-slot-nosettle-10k/`，评估 `outputs/eval/gcp/n100/ft-slot-nosettle-10k-noise0/`）1.91 → 1.65，显著更低，去掉（Experiment 6.2 节）；出发点仍是 T1。下一步等用户决定。之后的每个新模块都从当前最好的模型继续训练，与它配对，平均峰值高的成为新的最好模型（用户 2026-12-10 定）。
+- 用户 2026-12-09 定：只做有理由能提高最终成功率的实验，不再做优先级低的对照；只是在几种设计里选一种的实验（例如选抓取顺序），先报告，由用户决定做不做。
+- 每一步做完向用户汇报，批准后再做下一步。训练开始前先告诉用户预计耗时。
 
-| 步骤 | 状态 |
-|---|---|
-| 第一阶段的强化学习（抬起） | 做完，Experiment 实验 9 |
-| 专家标签的探针 | 做完，实验 10：学生只缺 2 维的对位偏差 |
-| 从图像估计对位偏差 | 离线做到 3.5 mm，实验 10；闭环检验要等蒸馏之后 |
-| 第二阶段的强化学习（搬运和放置） | **代码、基准、驱动脚本都已就绪，训练没有运行。下一步就是它** |
-| 闭环蒸馏 | 代码没有写 |
-
-## 2. 下一步：启动第二阶段的训练
-
-用户 2026-11-27 说第二天自己运行训练。命令：
-
-```bash
-cd /workspace/world-model-project
-bash scripts/runpod/pod_init.sh && source ~/.bashrc
-nohup bash outputs/train/residual-teacher/run_place.sh > outputs/train/residual-teacher/place.log 2>&1 < /dev/null &
-```
-
-- 从第一阶段的里程碑（第 500 轮）接着训练到第 800 轮，共 300 轮，每轮 8 × 2048 = 16384 步，估计 1.5–2 小时（没有实测：按第一阶段约 1200 控制步/秒，每轮采样约 14 秒；每 25 轮一次的评估约 2–3 分钟）。只做过 2 轮的冒烟测试。
-- 输出在 `outputs/train/residual-teacher/place/`：`train-log.jsonl` 每轮一行，`eval` 每 25 轮一次（每类 120 个留出状态），权重每 50 轮存一个。日志第一行的 `eval_teacher` 是 teacher 单独的结果。
-- 第二阶段的日志比第一阶段多两项：`lift`（抬稳过的 episode 比例）、`carrying`（结束时还举着箱子的比例）。`success` 是放好。
-- 停止训练：按 PID 停主进程，再停它的 8 个子进程。
-
-### 2.1 设置（用户已确认的和我定的）
-
-| 项目 | 设置 | 谁定的 |
-|---|---|---|
-| 开局状态 | 学生的抓取前状态，与第一阶段相同 | 用户 |
-| 成功 | 塔里多一个箱子，且没有手部部位碰着箱子，连续 20 步 | 向用户报告过，未反对 |
-| 最长步数 | 400 | 同上 |
-| 奖励 | 任务环境的各项，"搬运"的权重加回 2；成功时加 2 | 成功奖金是用户 2026-11-27 定的 |
-| 对位奖励 | 只算到第一次抬稳为止，之后为 0 | 我改的，向用户报告过，**用户没有明确回复** |
-| 残差的观测 | 维数不变。手里拿着箱子期间，2 维对位偏差换成放置偏差（手里的箱子到塔里最高箱子的中心，塔空时到目标区中心）。"拿着"是箱子抬稳 20 步之后、到压住箱子的手部部位少于两个为止，与 `label_expert.py` 的定义相同 | 2 维、全程一个定义是用户同意的；"拿着期间一直显示"是我改的，**用户没有明确回复** |
-| 起点 | 从第一阶段的权重接着训练，一个残差管全程 | 我的建议，**用户没有明确回复** |
-| 接触信息 | 先不加方向和切向力，等探针 | 向用户报告过，未反对 |
-
-标着"没有明确回复"的三项，训练前或汇报结果时向用户再确认一次。
-
-### 2.2 怎么判断这次训练
-
-基准（451 个留出状态，每类 120 个，塔里已有 3 个的只有 91 个）：
-
-| | 放好 | 抬稳过 | 塔里已有 0 / 1 / 2 / 3 个时放好 |
-|---|---|---|---|
-| teacher 单独 | 51% | 82% | 56% / 49% / 43% / 59% |
-| 第一阶段的专家全程控制（训练的起点） | 19% | 96% | 49% / 8% / 6% / 11% |
-
-- **前 100 轮放好的比例没有超过 teacher 的 51%，就停下来**，改成整个残差从零开始训练（去掉 `--init`，`--iterations 300`；起点是 teacher 的 51%，但要重新学对位，第一阶段用了约 500 轮）。
-- 用户的规则：每 100 轮看一次按塔高（`stages`）和按开局偏差（`offsets`）分档的评估，发现是设置问题就停下重跑；300 轮没有进展就停下来分析。
-- 抬稳过的比例（`lift`）不能明显低于 96%。
-- 看卡在哪里：`lift` 高而 `success` 低、`carrying` 高，是举着不放或超时；`ground` 高是掉落。
-- 第一阶段的教训（AGENTS 第 5 节）：探索噪声太小学不会。第二阶段沿用第一阶段结束时的噪声，没有校准过搬运阶段需要多大。
-
-### 2.3 我担心的地方
-
-- **放好这一步的净收益薄。** 松手时"抓住""抬起"的势函数掉到 0、"靠近"变成到下一个箱子的距离，合计约 −2；任务进展是 +1.1 到 +1.7。加了成功奖金 2 之后净收益约 +1.5，是否足够没有验证。备选：加大成功奖金，或加大"搬运"的权重。
-- **第一阶段的残差抓起来的箱子，teacher 接不住，原因没有查明。** 残差只管到抬起、之后交回 teacher：塔里已有 1、2 个时放好只有 8%（teacher 自己抓的是 49%、43%），0 个和 3 个时正常（66%、62%）。已排除"抓的不是计划里的箱子"：抬起的是计划里的箱子时也只有 10%、14%。可能是握法不同，或箱子放上塔、手没松开时残差又去抓它。这个对照是在改观测定义之前跑的，逐条结果在 `outputs/train/residual-teacher/place-baseline/`。
-- **critic 是第一阶段的**，回报的尺度变了，前几轮的更新可能破坏已学会的对位。看前 25–50 轮的 `lift`。
-
-## 3. 第二阶段之后要做的（顺序见 Experiment 2.3）
-
-1. 验收：`evaluate_expert.py --stage place` 在全部留出状态上（不加 `--per-stage`，估计 20 分钟以上）；专家全程控制的整局成绩（工具没有写）。
-2. 重新打标签，在搬运和放置的帧上重做探针，比较 2 维和 3 维输入。
-3. 蒸馏。
-
-**还没有写的代码**：
-
-- `ResidualExpert.block` 对第二阶段的权重直接报 `NotImplementedError`：它给的是第一阶段的观测，第二阶段需要"拿着"这个状态。`label_expert.py` 里已有 `carrying`，要传进去，并在专家走的 5 步里同步更新。打标签的范围也要扩到搬运和放置的帧。
-- 学生的 2 维输入：`policy.py` 现在只有 `proprio_dim`；`finetune_dagger.py` 要读这个量；脚本示范那一半 batch 也要有，要给 `dataset/script-demos-self-collected` 补算；带这个输入的评估 agent（读真值）。`round2-expert` 里存的 `relative_pose` 是 24 维的，探针已否定它；2 维的对位偏差在 `expert_obs` 的最后两列（除以 50 mm 之后的值，每个分量截到 ±2），只有带专家标签的帧有。
-- 学生从留出的抓取前状态出发的评估工具（学生要渲染和编码，不能直接套 `GraspEnv`）。
-- 接触信息的两个探针。
-
-## 4. 从图像估计对位偏差：做到哪里
-
-- 最好的结果：世界模型的编码器全部权重一起训练，数据是学生的 270 条记录加生成的 2000 个场景，1.5 万步。留出的 5270 帧真实学生帧上误差中位数 3.5 mm，真实偏差 0–10 mm 时 2.7 mm。**权重没有保存**，`alignment_estimator.py` 只写结果；要用时先给它加保存。
-- 5 千步对 3.4 万帧不够，选模型用的误差到 1.25 万步才走平。
-- 用户 2026-11-27 定：剩下的 1000 个生成场景先不做，回到主线。
-- 用户要去问导师：评估时能不能用比 128 px 更高分辨率的图像（围绕手的高分辨率裁剪需要它）。**答复之前不做高分辨率的方案。** proprio 可以用，Experiment 1.1 写了作业没有限制。
-- 不需要高分辨率的备选：补偏差 0–20 mm 的生成数据（现在这一档只占 16%，学生的帧里是 35%）；在 128 px 的图上围绕手裁剪、用不做下采样的网络；把"腕部位置加估计的偏差"跨帧平均（抓取前箱子不动）。
-- 命令：
-
-```bash
-D=outputs/diagnosis/pod/alignment-estimator
-bash $D/generate.sh 3000                 # 接着生成到 3000 个场景（现在是 2000），每个场景约 10 秒
-bash $D/train_encoder.sh s3000 15000     # 两个版本：只用生成的数据；学生的记录加生成的数据
-```
-
-- 生成数据时踩过的坑：脚本刚放好箱子就接手，手指还搭在箱子上，放置数会掉；手先降到复位高度再横移会扫倒塔。现在让脚本多走 60 步，横移高度在最高的箱子上方 170 mm。手下降时会推动箱子，36% 的帧真实偏差与抽取的偏差相差超过 3 mm，标签读的是推完之后的真值。
-
-## 5. 2026-11-27 新增和改动的文件
-
-| 文件 | 内容 |
-|---|---|
-| `assignment/training/data/residual_expert.py` | 加 `PlaceEnv`（第二阶段）、`placement_error`、`HORIZONS`、`ENVS`；`GraspEnv` 的行为不变（第一阶段复核 teacher 71%、里程碑 94%） |
-| `assignment/training/training/train_residual.py` | 加 `--stage place`、`--success-bonus`；`--horizon` 的默认值跟随阶段 |
-| `scripts/test/evaluate_expert.py` | 加 `--stage place` 和"放好、抬稳过、掉地、结束时还举着"的表 |
-| `tests/test_residual.py` | 11 个测试，新增 2 个第二阶段的 |
-| `scripts/test/expert_label_probe.py` | 专家标签的探针 |
-| `scripts/test/render_grasp_frames.py` | 回放学生的记录，渲染抓取阶段的图像（128 和 256 px） |
-| `scripts/test/generate_alignment_frames.py` | 在仿真器里生成带对位偏差真值的图像 |
-| `scripts/test/alignment_estimator.py` | 从图像估计对位偏差的四种估计器 |
-
-数据（都不进 git）：
+## 2. 可以用的代码
 
 | 位置 | 内容 |
 |---|---|
-| `dataset/dagger-self-collected/round2-expert/{train,val}/` | 第一阶段的专家打的标签，300 + 100 条 |
-| `dataset/grasp-frames-self-collected/bl-dagger-proprio-10k/{train,val}/` | 抓取阶段的图像，12 GB |
-| `dataset/alignment-frames-self-collected/train/` | 生成的 2000 个场景（场景号从 630000 数起的训练划分），约 2 GB |
-| `outputs/diagnosis/pod/expert-label-probe/`、`outputs/diagnosis/pod/alignment-estimator/` | 探针和估计器的结果、日志、驱动脚本 |
-| `outputs/train/residual-teacher/place-baseline/` | 第二阶段的基准 |
-| `outputs/train/residual-teacher/run_place.sh` | 第二阶段训练的驱动脚本 |
-| `outputs/diagnosis/pod/repro-check-1127/` | 开机复现核对的 4 个场景，可以删 |
+| [command_memory.py](../../assignment/training/data/command_memory.py) | 合规的记忆：从 0 开始累加自己执行的动作，得到指令目标的变化量；`command_change` 在已有数据上回放 |
+| [command_agent.py](../../assignment/training/planning/command_agent.py)、`evaluate.py --kind command` | 带变化量输入的无规划 agent，只读图像 |
+| `scripts/test/diagnose_failures.py`、`attempt_outcomes.py`、`failure_modes.py`、`tower_departures.py`、`attempt_geometry.py` | 带事件记录的评估（另存箱子真值），以及每次抓取的结果、失败模式、塔里的箱子怎么离开和稳定峰值、抓取时手的几何。前四个 2026-12-10 在 GCP 上跑过（T3）。`tower_departures.py` 不把回到塔里且最大位移不超过 10 mm 的算作离塔（用户 2026-12-10 定） |
+| `scripts/test/memory_probe.py` | 记忆的探针（Experiment 2.3） |
 
-2026-11-27 开机后用 `--variant proprio` 复跑前 4 个场景，与 `bl-dagger-proprio-10k-s010000` 的记录逐项相同。
+## 3. 已有的数据
 
-## 6. 用户这一天定的事和工作方式
+| 位置 | 内容 | 现在能不能用 |
+|---|---|---|
+| `dataset/script-demos-slot-self-collected/` | 脚本示范，按格子顺序抓、统一抓法，场景号 640000–643713，训练划分 3000 条、验证划分 300 条；执行噪声同下一行；训练划分在驱动 580.178.04 下录制，验证划分在 580.196.07 下录制，首帧 latent 相差约 0.5% | 能用，3.1 节方案的数据 |
+| `dataset/script-demos-self-collected/` | 脚本示范，3000 + 300 条，执行时加 σ 0.01–0.05 的噪声，标签是干净动作，存了 proprio 和执行的动作 | 能用，但脚本的抓取顺序依赖质量，用不用要重新决定 |
+| `outputs/diagnosis/pod/bl-rollouts/baseline/` | baseline 策略在 100 个训练场景上的完整闭环记录：事件、箱子真值、抓取几何。在 Runpod 上录的 | 能用，任务 b 用它 |
+| `dataset/dagger-self-collected/` | DAgger 数据 | DAgger 暂不考虑 |
+| `dataset/student-rollouts-self-collected/`、`dataset/student-starts-self-collected/`、`dataset/dagger-self-collected/round2-expert/`、`dataset/grasp-frames-self-collected/` | 读 proprio 的学生的闭环记录，以及由它派生的数据 | 不用 |
+| `dataset/alignment-frames-self-collected/` | 仿真器里生成的带对位偏差真值的图像，2000 个场景 | 能用 |
 
-- 动手之前先和用户确认计划和实现细节，不要直接开始长任务；新的分析口径、抽样方式、奖励的改动都先问。
-- 专家和学生共用一个全程有定义的 2 维量，不按阶段换输入；用 2 维还是 3 维，等第二阶段之后用探针决定。
-- 验证有风险的环节要提前做，不要留到最后才暴露（这次是"从图像估计对位偏差"）。
-- 生成数据先做几百条就训练检查，没有问题再加量；中间经常报告。
+## 4. 工作方式（用户定的）
+
+- 动手之前先和用户确认计划和实现细节；新的分析口径、抽样方式先问。
+- 有风险的环节提前验证；生成数据先做几百条就检查，没有问题再加量。
 - 汇报要回答"按现在的证据，能还是不能"，把测到的和推断的分开说。
+- 方法要有自己的创新点，不照搬其他组 12 月 1 日的做法。
+- 改文档时直接重构，不在失效的内容上加注。

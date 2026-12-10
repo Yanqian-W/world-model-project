@@ -15,11 +15,13 @@ class LatentPolicyAgent:
 
     Call step(frame) at every block boundary (every STRIDE=5 control steps) with the tiled
     (128, 256, 3) uint8 RGB frame; returns the (STRIDE, 25) float32 raw actions in [-1, 1]
-    for that block.
+    for that block. noise scales the policy's initial sample (DFPolicy.sample); 1 is the released setting.
+    episode_noise: draw that sample once per episode, in reset(), and start every decision of the episode from it,
+    instead of drawing a new one at every decision (the released setting).
     """
 
     def __init__(self, policy_path, device='cuda', generate=None, execute=1, n_steps=10, lag=0, seed=0,
-                 world_model=None):
+                 world_model=None, noise=1., episode_noise=False):
         from assignment.training.training.jepa import load_model
         self.policy, info = load_policy(policy_path, device)
         wm_path = Path(world_model or info['encoder'])
@@ -33,7 +35,8 @@ class LatentPolicyAgent:
         self._device_type = torch.device(device).type
         self._amp_dtype = amp_dtype()
         self.generate = generate or self.policy.cfg.horizon
-        self.execute, self.n_steps, self.lag = execute, n_steps, lag
+        self.execute, self.n_steps, self.lag, self.noise = execute, n_steps, lag, noise
+        self.episode_noise = episode_noise
         if not 1 <= execute <= self.generate <= self.policy.cfg.horizon:
             raise ValueError('need 1 <= execute <= generate <= horizon')
         self.z_mean = torch.tensor(info['z_mean'], device=device)
@@ -54,6 +57,8 @@ class LatentPolicyAgent:
         if seed is not None:
             self.generator.manual_seed(int(seed))
         self.history, self.queue = [], []
+        self.start = (torch.randn(1, self.generate, self.policy.cfg.action_dim, device=self.device,
+                                  generator=self.generator) if self.episode_noise else None)
 
     @torch.no_grad()
     def step(self, frame):
@@ -64,7 +69,7 @@ class LatentPolicyAgent:
         if not self.queue:
             ctx = [self.history[0]]*(self.policy.cfg.context-len(self.history))+self.history
             blocks = self.policy.sample(torch.stack(ctx)[None], self.generate, self.n_steps, self.lag,
-                                        self.generator)[0, :self.execute].cpu().numpy()
+                                        self.generator, noise=self.noise, start=self.start)[0, :self.execute].cpu().numpy()
             raw = np.clip(blocks*self.a_std+self.a_mean, -1, 1).reshape(-1, STRIDE, RAW_ACTION_DIM)
             self.queue = list(raw)
         return self.queue.pop(0)
@@ -89,6 +94,8 @@ class GoalPlanningAgent(LatentPolicyAgent):
 
     def __init__(self, policy_path, device='cuda', candidates=16, tau=.25, **kwargs):
         super().__init__(policy_path, device, **kwargs)
+        if self.episode_noise:
+            raise ValueError('episode_noise is implemented for the one-sample agent only')
         self.candidates, self.tau = candidates, tau
         self.goals = None
 
@@ -128,7 +135,7 @@ class GoalPlanningAgent(LatentPolicyAgent):
             pctx = [self.history[0]]*(self.policy.cfg.context-len(self.history))+self.history
             n = self.candidates
             blocks = self.policy.sample(torch.stack(pctx)[None].expand(n, -1, -1), self.generate, self.n_steps,
-                                        self.lag, self.generator)
+                                        self.lag, self.generator, noise=self.noise)
             best = 0
             if n > 1:
                 # Pair the C-1 earlier context frames with the C-1 blocks executed after them,

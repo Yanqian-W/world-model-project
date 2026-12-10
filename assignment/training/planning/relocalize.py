@@ -76,7 +76,7 @@ class RelocalizingPlanningAgent(GoalPlanningAgent):
             pctx = [self.history[0]]*(self.policy.cfg.context-len(self.history))+self.history
             n = self.candidates
             blocks = self.policy.sample(torch.stack(pctx)[None].expand(n, -1, -1), self.generate, self.n_steps,
-                                        self.lag, self.generator)
+                                        self.lag, self.generator, noise=self.noise)
             best = 0
             if n > 1 and not gated:
                 past = self.executed[len(self.executed)-len(self.frames)+1:] if len(self.frames) > 1 else []

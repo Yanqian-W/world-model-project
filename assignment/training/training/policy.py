@@ -191,15 +191,21 @@ class DFPolicy(nn.Module):
         return (err*mask).sum()/mask.sum().clamp(min=1)
 
     @torch.no_grad()
-    def sample(self, z, steps=None, n_steps=10, lag=0, generator=None, proprio=None):
+    def sample(self, z, steps=None, n_steps=10, lag=0, generator=None, proprio=None, noise=1., start=None):
         """Generate `steps` action blocks by Euler integration from t=1 (noise) to t=0 (data).
+
+        noise scales the Gaussian sample the integration starts from: 1 (default) is the sampler the policy was
+        trained for, 0 starts every sample from zero and makes it deterministic given z. start: the standard
+        Gaussian sample to start from, (len(z), steps, action_dim); None draws a new one with `generator`.
 
         lag=0: all tokens share one noise level at each step (full-sequence generation).
         lag=k>0: pyramid schedule where token i trails token i-1 by k solver steps; tokens
         with t_now == t_next at a given step receive a zero update.
         """
         h = steps or self.cfg.horizon
-        x = torch.randn(len(z), h, self.cfg.action_dim, device=z.device, generator=generator)
+        if start is None:
+            start = torch.randn(len(z), h, self.cfg.action_dim, device=z.device, generator=generator)
+        x = noise*start
         offset = torch.arange(h, device=z.device)*lag
         for s in range(n_steps+(h-1)*lag):
             t_now = (1-(s-offset)/n_steps).clamp(0, 1)

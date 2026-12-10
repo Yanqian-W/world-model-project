@@ -8,7 +8,9 @@ hand withdrawal and 3 s hands-off check to get the verified final count.
 
 Outputs in --out:
   episodes/<seed>.json   per-episode metrics and events
-  episodes/<seed>.npz    per-frame latents and per-step tower count (for later offline analysis)
+  episodes/<seed>.npz    per-frame latents and per-step tower count, and the simulator's object_* rows of every
+                         control step including the withdrawal, prefixed truth_ (for later offline analysis such as
+                         scripts/test/tower_departures.py)
   videos/s<seed>.mp4     annotated video of every episode
   summary.json           aggregated tables
 
@@ -134,6 +136,7 @@ def run_episode(job):
     result = dict(scene_seed=seed, sample_seed=sample_seed, success=success, steps=control_steps, max_placed=peak,
                   final_count=int(placed[-1]), verified_count=verified, peak_step=peak_step, stage_steps=stage_steps,
                   grasp_steps=int(touched), lifted_steps=int(lifted), goal_index=goal_index[-1], goals=len(goal_frames),
+                  goal_xy=[float(v) for v in env.goal], goal_half_width=float(env.half),
                   event_counts=dict(Counter(e['event'] for e in found if e['step'] <= control_steps)),
                   collapse_in_withdrawal=sum(e['event'] == 'collapse' and e['step'] > control_steps for e in found),
                   events=[{k: (int(v) if k != 'event' and not isinstance(v, bool) else v) for k, v in e.items()}
@@ -141,7 +144,8 @@ def run_episode(job):
                   seconds=round(time.time()-start, 1))
     (out/'episodes').mkdir(parents=True, exist_ok=True)
     np.savez_compressed(out/'episodes'/f'{seed}.npz', latents=np.stack(latents).astype(np.float16),
-                        placed=placed.astype(np.int8), goal_index=np.asarray(goal_index, np.int16), **selection)
+                        placed=placed.astype(np.int8), goal_index=np.asarray(goal_index, np.int16), **selection,
+                        **{f'truth_{k}': v for k, v in truth.items()})
     import imageio.v2 as imageio
     (out/'videos').mkdir(parents=True, exist_ok=True)
     imageio.mimwrite(out/'videos'/f's{seed}.mp4', annotate(frames, goal_frames if planning else None, goal_index, placed, found, seed),
@@ -179,7 +183,7 @@ def main():
     p.add_argument('--config', default='{"candidates":16,"generate":16,"execute":1,"tau":0.25}',
                    help='Agent kwargs as JSON; without "candidates" the one-sample LatentPolicyAgent is used')
     p.add_argument('--variant', choices=('baseline', 'switch', 'sim', 'reloc', 'takeover', 'takeover_planner',
-                                         'takeover_script', 'proprio', 'align_oracle'), default='baseline',
+                                         'takeover_script', 'proprio', 'align_oracle', 'command'), default='baseline',
                    help='Planner variant from diagnosis_agents.py; its extra arguments go into --config '
                         '(switch: "switch_steps": {"<scene seed>": <control step>}; sim: "sim_workers": N; '
                         'reloc: "window": [back, ahead] or null, "timeout": steps or null, "path_score": bool, '

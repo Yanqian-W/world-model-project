@@ -17,6 +17,9 @@ control steps, followed by the STRIDE actions of its block):
                                   simulator state at the frame, for probes and analysis; never a policy input
   meta         JSON string: scene seed, split, noise sigma, control steps, peak placed count, placement steps
 
+--order-rule and --full-grip set the controller's box order and finger closure (ScriptedStackPolicy order_rule,
+full_grip); by default it keeps its own. They are stored in meta.
+
 Episodes that already exist are skipped, so an interrupted run can be restarted with the same command.
 Self-collected data goes under dataset/ (ignored by git) in a directory with the suffix -self-collected.
 
@@ -53,7 +56,7 @@ def encode(model_path, frames):
 
 
 def record(job):
-    seed, out, model_path, noise_text, horizon = job
+    seed, out, model_path, noise_text, horizon, script = job
     path = Path(out)/'episodes'/f'{seed}.npz'
     if path.exists():
         with np.load(path) as f:
@@ -70,7 +73,7 @@ def record(job):
     env.reset(('init', seed))
     sim = env.env
     sim.resolution = 128
-    policy = ScriptedStackPolicy(sim, 'nominal', seed, recovery=True)
+    policy = ScriptedStackPolicy(sim, 'nominal', seed, recovery=True, **script)
     noise = ActionNoise(NoiseSpec.parse(noise_text), derived_seed('script-demo', seed, 'noise'))
     frames, rows = [], dict(proprio=[], object_pose=[], hand_contacts=[], lifted=[], placed=[])
     clean, executed, phase, placed, names = [], [], [], [], {}
@@ -101,7 +104,7 @@ def record(job):
         raise RuntimeError(f'scene {seed}: the controller stopped before the first block')
     placed = np.asarray(placed[:n*STRIDE])
     peak = int(placed.max())
-    meta = dict(scene_seed=int(seed), split=scene_split(seed), sigma=noise.sigma, noise=noise_text,
+    meta = dict(scene_seed=int(seed), split=scene_split(seed), sigma=noise.sigma, noise=noise_text, script=script,
                 control_steps=n*STRIDE, frames=n, max_placed=peak,
                 stage_steps=[int(np.argmax(placed >= k))+1 for k in range(1, peak+1)],
                 phases=sorted(names, key=names.get), recoveries=sum(e['phase'] == 'recovery' for e in policy.events),
@@ -127,7 +130,10 @@ def main():
                    help='Per-episode action noise (signals.NoiseSpec): default sigma log-uniform in [0.01, 0.05], 0 in 20%% of episodes')
     p.add_argument('--horizon', type=int, default=1795)
     p.add_argument('--workers', type=int, default=8)
+    p.add_argument('--order-rule', choices=('slot', 'height_slot'), help="ScriptedStackPolicy order_rule; default: the controller's own order")
+    p.add_argument('--full-grip', action='store_true', help='ScriptedStackPolicy full_grip: close on every box as on a 60 mm box')
     args = p.parse_args()
+    script = dict(order_rule=args.order_rule, full_grip=args.full_grip)
     from assignment.training.data.signals import scene_split
     seeds, seed = [], args.start_seed
     while len(seeds) < args.scenes:
@@ -135,7 +141,7 @@ def main():
             seeds.append(seed)
         seed += 1
     args.out.mkdir(parents=True, exist_ok=True)
-    jobs = [(s, str(args.out), args.model, args.noise, args.horizon) for s in seeds]
+    jobs = [(s, str(args.out), args.model, args.noise, args.horizon, script) for s in seeds]
     t0, metas = time.time(), []
     with ProcessPoolExecutor(args.workers, mp_context=mp.get_context('spawn'), initializer=init_worker) as pool:
         for m in pool.map(record, jobs):
@@ -144,7 +150,7 @@ def main():
                 print(json.dumps(dict(done=len(metas), of=len(jobs), elapsed=round(time.time()-t0))), flush=True)
     peak = np.array([m['max_placed'] for m in metas])
     sigma = np.array([m['sigma'] for m in metas])
-    summary = dict(episodes=len(metas), split=args.split, seeds=[seeds[0], seeds[-1]], noise=args.noise, model=args.model,
+    summary = dict(episodes=len(metas), split=args.split, seeds=[seeds[0], seeds[-1]], noise=args.noise, script=script, model=args.model,
                    frames=int(sum(m['frames'] for m in metas)), mean_max_placed=float(peak.mean()),
                    reached={f'>={k}': float((peak >= k).mean()) for k in range(1, 5)},
                    reached_4_by_sigma={'0': float((peak[sigma == 0] >= 4).mean()) if (sigma == 0).any() else None,

@@ -12,14 +12,32 @@ from assignment.training.data.signals import row_lifted
 from cube_pick.varied_boxes import VariedBoxController
 
 VARIATION = dict(speed=(.75, 1.25), grasp_offset_m=.004, extra_clearance_m=(0., .04), place_offset_m=.004)
+ORDER_RULES = ('slot', 'height_slot')
+FLEXION = ('PIP', 'DIP', 'IP', 'MCP_FE')
+FULL_GRIP = .3      # closure margin of a 60 mm box over the calibrated grasp (cube_pick/varied_boxes.py)
 
 
 class ScriptedStackPolicy(VariedBoxController):
+    """order_rule (None: the controller's own order, shorter boxes first and, at equal height, heavier first; the
+    mass depends on the box's width, which the camera barely resolves):
+      'slot'          the boxes' index, which is their slot on the table (box_stacking.box_scene); box 0 is the one
+                      the hand starts above
+      'height_slot'   shorter boxes first, at equal height by index
+    full_grip: close the fingers on every box as the controller does on a 60 mm box, instead of by width and colour.
+    """
     def __init__(self, env, mode='nominal', seed=0, recovery=False, variation=None,
-                 max_retries=3, max_object_retries=2, policy_seed=0, sweep=False):
+                 max_retries=3, max_object_retries=2, policy_seed=0, sweep=False, order_rule=None, full_grip=False):
         # Intervention parameters follow the scene seed (paired with nominal);
         # plan variation follows the per-episode policy seed.
         super().__init__(env, mode, seed)
+        if order_rule is not None:
+            if order_rule not in ORDER_RULES:
+                raise ValueError(f'Unknown order_rule: {order_rule}')
+            boxes = range(len(env.config.objects))
+            self.order = (list(boxes) if order_rule == 'slot' else
+                          sorted(boxes, key=lambda i: (env.config.objects[i].size[2], i)))
+            self.profiles.order = self.order.copy()
+        self.full_grip = full_grip
         self.recovery, self.max_retries, self.max_object_retries = recovery, max_retries, max_object_retries
         self.retries = 0
         self.object_retries = Counter()
@@ -30,7 +48,8 @@ class ScriptedStackPolicy(VariedBoxController):
             ranges = dict(VARIATION, **({} if variation is True else variation))
             self.variation = dict(ranges=ranges, speed=float(self.rng.uniform(*ranges['speed'])), placements=[])
         self.sweep = dict(depth_m=float(self.rng.uniform(.015, .04)), step=None) if sweep else None
-        self.parameters.update(recovery=recovery, plan_variation=self.variation, sweep=self.sweep)
+        self.parameters.update(recovery=recovery, plan_variation=self.variation, sweep=self.sweep,
+                               order_rule=order_rule, full_grip=full_grip)
 
     def transition(self, env, phase, **extra):
         if phase == 'stop' and self.recovery and self.recover(env):
@@ -65,6 +84,12 @@ class ScriptedStackPolicy(VariedBoxController):
 
     def select(self, env):
         super().select(env)
+        if not self.done and self.full_grip and self.spec.size[0] < .060:
+            bias = .2 if self.spec.material == 'purple' else .1     # margin BoxStackController.select already added
+            for j, name in enumerate(env.joint_names[3:]):
+                if name.endswith(FLEXION):
+                    self.closed[j] += FULL_GRIP-bias
+            self.closed = np.clip(self.closed, env.low[3:], env.high[3:])
         if not self.done and self.sweep and self.sweep['step'] is None and self.cursor >= 2:
             # Path failure: carry the object below the tower top so it strikes the tower once.
             self.clearance = self.support_height-self.sweep['depth_m']
