@@ -18,10 +18,19 @@ class LatentPolicyAgent:
     for that block. noise scales the policy's initial sample (DFPolicy.sample); 1 is the released setting.
     episode_noise: draw that sample once per episode, in reset(), and start every decision of the episode from it,
     instead of drawing a new one at every decision (the released setting).
+    stuck_window, stuck_radius, stuck_execute (all three or none; off by default): when the commanded wrist target
+    has stayed horizontally within stuck_radius metres of where it was stuck_window control steps ago (the height
+    is left out: a stuck hand may bob up and down, and grasping and placing move only the height for up to about
+    125 steps), the next decision executes
+    stuck_execute blocks of its chunk instead of `execute`; the next such decision comes stuck_window steps later at
+    the earliest. The commanded target is the agent's memory of its own actions, accumulated from zero
+    (assignment/training/data/command_memory.py), so the agent still reads only the frames. end() returns the
+    control steps at which this happened (stuck_steps).
     """
 
     def __init__(self, policy_path, device='cuda', generate=None, execute=1, n_steps=10, lag=0, seed=0,
-                 world_model=None, noise=1., episode_noise=False):
+                 world_model=None, noise=1., episode_noise=False, stuck_window=None, stuck_radius=None,
+                 stuck_execute=None):
         from assignment.training.training.jepa import load_model
         self.policy, info = load_policy(policy_path, device)
         wm_path = Path(world_model or info['encoder'])
@@ -44,6 +53,19 @@ class LatentPolicyAgent:
         self.a_mean = np.asarray(info['action_mean'], np.float32)
         self.a_std = np.asarray(info['action_std'], np.float32)
         self.generator = torch.Generator(device).manual_seed(seed)
+        stuck = (stuck_window, stuck_radius, stuck_execute)
+        self.stuck_memory = None
+        if any(v is not None for v in stuck):
+            if None in stuck:
+                raise ValueError('give stuck_window, stuck_radius and stuck_execute together')
+            if stuck_window % STRIDE or not 1 <= stuck_execute <= self.generate:
+                raise ValueError('need stuck_window a multiple of STRIDE and 1 <= stuck_execute <= generate')
+            from assignment.training.data.command_memory import from_env
+            from cube_pick.varied_boxes import VariedBoxEnv
+            env = VariedBoxEnv(seed=0)
+            self.stuck_memory = from_env(env)
+            env.close()
+            self.stuck_blocks, self.stuck_radius, self.stuck_execute = stuck_window//STRIDE, stuck_radius, stuck_execute
         self.reset()
 
     def _autocast(self):
@@ -59,20 +81,47 @@ class LatentPolicyAgent:
         self.history, self.queue = [], []
         self.start = (torch.randn(1, self.generate, self.policy.cfg.action_dim, device=self.device,
                                   generator=self.generator) if self.episode_noise else None)
+        if self.stuck_memory is not None:
+            self.stuck_memory.reset()
+            self.pending, self.wrist, self.stuck_steps, self.last_stuck = None, [self.stuck_memory.change[:2]], [], None
+
+    def _stuck(self):
+        """Whether the commanded wrist target stayed horizontally within stuck_radius of where it was stuck_window steps ago,
+        at least stuck_window steps after the last time this was used."""
+        w = self.stuck_blocks
+        blocks = len(self.wrist)-1
+        if blocks < w or (self.last_stuck is not None and blocks-self.last_stuck < w):
+            return False
+        recent = np.asarray(self.wrist[-w-1:])
+        return bool(np.linalg.norm(recent-recent[0], axis=1).max() < self.stuck_radius)
+
+    def end(self):
+        return {} if self.stuck_memory is None else dict(stuck_steps=np.asarray(self.stuck_steps, np.int32))
 
     @torch.no_grad()
     def step(self, frame):
+        if self.stuck_memory is not None and self.pending is not None:
+            for a in self.pending:
+                self.stuck_memory.step(a)
+            self.wrist.append(self.stuck_memory.change[:2])
         x = torch.from_numpy(np.ascontiguousarray(frame)).to(self.device)[None, None]
         with self._autocast():
             z = self.encoder.encode(x)[0, 0].float()
         self.history = (self.history+[(z-self.z_mean)/self.z_std])[-self.policy.cfg.context:]
         if not self.queue:
+            execute = self.execute
+            if self.stuck_memory is not None and self._stuck():
+                execute, self.last_stuck = self.stuck_execute, len(self.wrist)-1
+                self.stuck_steps.append(STRIDE*self.last_stuck)
             ctx = [self.history[0]]*(self.policy.cfg.context-len(self.history))+self.history
             blocks = self.policy.sample(torch.stack(ctx)[None], self.generate, self.n_steps, self.lag,
-                                        self.generator, noise=self.noise, start=self.start)[0, :self.execute].cpu().numpy()
+                                        self.generator, noise=self.noise, start=self.start)[0, :execute].cpu().numpy()
             raw = np.clip(blocks*self.a_std+self.a_mean, -1, 1).reshape(-1, STRIDE, RAW_ACTION_DIM)
             self.queue = list(raw)
-        return self.queue.pop(0)
+        block = self.queue.pop(0)
+        if self.stuck_memory is not None:
+            self.pending = block
+        return block
 
 
 class GoalPlanningAgent(LatentPolicyAgent):
@@ -96,6 +145,8 @@ class GoalPlanningAgent(LatentPolicyAgent):
         super().__init__(policy_path, device, **kwargs)
         if self.episode_noise:
             raise ValueError('episode_noise is implemented for the one-sample agent only')
+        if self.stuck_memory is not None:
+            raise ValueError('stuck_window, stuck_radius and stuck_execute are implemented in LatentPolicyAgent.step only')
         self.candidates, self.tau = candidates, tau
         self.goals = None
 

@@ -178,7 +178,7 @@ python -m assignment.training.data.collect_script --out <目录>/train --split t
 - **对比用相同的场景和 seed 成对进行**。换了 GPU、精度或 torch 版本，逐条结果会变，汇总值相差不大：baseline 策略无规划 100 个场景，Runpod 的 4090 上 1.13，GCP 的 L4 上 1.24。导师发布的逐条日志也不能配对。对照要不要在新环境下重跑，由用户决定（第 2 节）。
 - **GCP 上单条 episode 的结果不能复现**（2026-12-08 实测）：同一设置、同样的场景和 seed 连跑两次，首次放置的控制步会差几步，峰值也会变，与进程数无关。同场景配对仍然成立，配对差的标准误已经包含这部分变化。
 - **GCP 上的 baseline**（2026-12-08，官方脚本，100 个场景，采样 seed 0，无规划，驱动 580.178.04）：平均峰值 1.24，结果在 `outputs/eval/gcp/n100/baseline/`；采样噪声 0 时 1.52，在 `outputs/eval/gcp/n100/baseline-noise0/`，是现在的对照。新方法直接与它们配对，不重跑。
-- **当前的出发点**（用户 2026-12-10 定）：T1，`outputs/train/ft-slot-10k/policy.pt`（只看图像），官方评估在 `outputs/eval/gcp/n100/ft-slot-10k-noise0/`，带事件记录的评估在 `outputs/diagnosis/gcp/ft-slot-10k/`。新模块从它继续训练，与它配对。T3（`outputs/train/t3-command-10k/`，带指令目标变化量，评估加 `--kind command`）平均峰值高 0.02、不显著，暂不保留，等用学生自己状态的数据训练时再加变化量。
+- **当前的出发点**（用户 2026-12-10 定）：T1，`outputs/train/ft-slot-10k/policy.pt`（只看图像），官方评估在 `outputs/eval/gcp/n100/ft-slot-10k-noise0/`，带事件记录的评估在 `outputs/diagnosis/gcp/ft-slot-10k/`。新模块从它继续训练，与它配对。T3（`outputs/train/t3-command-10k/`，带指令目标变化量，评估加 `--kind command`）平均峰值高 0.02、不显著，暂不保留，等用学生自己状态的数据训练时再加变化量。现在最好的系统是 T1 加只在手停住时一次执行 8 块（Experiment 6.3 节，平均峰值 2.43）：官方评估的 `--configs` 用 `'{"generate":16,"execute":1,"noise":0,"stuck_window":200,"stuck_radius":0.01,"stuck_execute":8}'`，结果在 `outputs/eval/gcp/n100/ft-slot-10k-stuck200-noise0/`；新方法与它配对。
 - **官方峰值不去抖**：掉落的箱子碰到塔 1 个控制步也计入 `max_placed`。T3 上，只算连续 5 步稳定在塔里的箱子，平均峰值从 1.92 降到 1.66（Experiment 5.5 节）。主指标仍用官方峰值；稳定峰值由 `tower_departures.py` 从带真值的诊断记录算出，只作分析。
 - **分级评估**：
 

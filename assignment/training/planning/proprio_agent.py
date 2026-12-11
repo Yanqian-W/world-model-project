@@ -17,6 +17,8 @@ class ProprioPolicyAgent(LatentPolicyAgent):
 
     def __init__(self, policy_path, device='cuda', **kwargs):
         super().__init__(policy_path, device, **kwargs)
+        if self.stuck_memory is not None:
+            raise ValueError('stuck_window, stuck_radius and stuck_execute are implemented in LatentPolicyAgent.step only')
         if not self.policy.cfg.proprio_dim:
             raise ValueError('this policy has no proprioception input; use LatentPolicyAgent')
         self.p_mean = torch.tensor(self.info['proprio_mean'], dtype=torch.float32, device=device)

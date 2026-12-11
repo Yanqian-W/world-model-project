@@ -81,6 +81,7 @@ class AgentAndPolicyModules(unittest.TestCase):
             agent = cls.__new__(cls)
             agent.generator = torch.Generator().manual_seed(0)
             agent.episode_noise = False
+            agent.stuck_memory = None
             draws = []
             for burn in (0, 5):
                 torch.randn(burn, generator=agent.generator)
@@ -93,6 +94,7 @@ class AgentAndPolicyModules(unittest.TestCase):
         agent = GoalPlanningAgent.__new__(GoalPlanningAgent)
         agent.generator = torch.Generator().manual_seed(0)
         agent.episode_noise = False
+        agent.stuck_memory = None
         agent.goals = None
         agent._encode = lambda frames: torch.as_tensor(frames, dtype=torch.float32).flatten(1)
         return agent

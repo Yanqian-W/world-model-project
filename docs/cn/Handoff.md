@@ -1,4 +1,4 @@
-# 交接说明（2026-12-08 起，2026-12-10 更新）
+# 交接说明（2026-12-08 起，2026-12-11 更新）
 
 写给下一次接手的 agent。结论和考虑方向以 [Experiment.md](Experiment.md) 为准，约定和命令以 [AGENTS.md](../../AGENTS.md) 为准。旧的文档在 [archive/](archive/)，后缀 `_20261208`；它们只作背景，不作为计划。
 
@@ -20,7 +20,8 @@
   - T2：从头训练，1.45，比 T1 显著更低，去掉。`outputs/train/scratch-slot-50k/`，评估 `outputs/eval/gcp/n100/scratch-slot-50k-noise0/`。
   - T3：从 T1 继续训练，加指令目标变化量，1.93，与 T1 差别不显著；按规则本应选它，用户决定不保留（变化量只靠示范学不会，等用学生自己状态的数据时再加），**之后从 T1 出发**。权重 `outputs/train/t3-command-10k/policy.pt`（评估要 `--kind command`），评估 `outputs/eval/gcp/n100/t3-command-10k-noise0/`。
 - T1、T3 的失败分析（Experiment 5.5 节）：带事件记录和箱子真值的评估在 `outputs/diagnosis/gcp/t3-command-10k/`（`--variant command`）和 `outputs/diagnosis/gcp/ft-slot-10k/`，离塔分类在各自的 `tower_departures.json`。A（一次执行 2、4、8 块）都没有提高（Experiment 6.1 节）。结论是第 2 个往塔上放时水平偏了而掉落，放稳 2 个后有一半 episode 停手；放好的箱子很少被碰掉；官方峰值里有短暂计数。
-- 方案 3.2（不让学生停在示范的等待里）用户 2026-12-10 批准：先做 A（T3 一次执行 2、4、8 块，只评估，输出 `outputs/eval/gcp/n100/t3-command-10k-execute<k>-noise0/`，驱动在 `outputs/eval/gcp/n100/t3-execute/`），再做 B（训练时剪掉示范的 settle 阶段，从 T1 继续训练 1 万步）。A 没有提高；做 B 之前先在 T3 执行 8 块上跑带事件记录的评估（`outputs/diagnosis/gcp/t3-command-10k-execute8/`），看停手是否减少，再由用户决定做不做 B。执行 8 块时放好后的停手几乎消失，但抓取变差（Experiment 6.1 节）。B（`outputs/train/ft-slot-nosettle-10k/`，评估 `outputs/eval/gcp/n100/ft-slot-nosettle-10k-noise0/`）1.91 → 1.65，显著更低，去掉（Experiment 6.2 节）；出发点仍是 T1。下一步等用户决定。之后的每个新模块都从当前最好的模型继续训练，与它配对，平均峰值高的成为新的最好模型（用户 2026-12-10 定）。
+- 方案 3.2（不让学生停在示范的等待里）用户 2026-12-10 批准：先做 A（T3 一次执行 2、4、8 块，只评估，输出 `outputs/eval/gcp/n100/t3-command-10k-execute<k>-noise0/`，驱动在 `outputs/eval/gcp/n100/t3-execute/`），再做 B（训练时剪掉示范的 settle 阶段，从 T1 继续训练 1 万步）。A 没有提高；做 B 之前先在 T3 执行 8 块上跑带事件记录的评估（`outputs/diagnosis/gcp/t3-command-10k-execute8/`），看停手是否减少，再由用户决定做不做 B。执行 8 块时放好后的停手几乎消失，但抓取变差（Experiment 6.1 节）。B（`outputs/train/ft-slot-nosettle-10k/`，评估 `outputs/eval/gcp/n100/ft-slot-nosettle-10k-noise0/`）1.91 → 1.65，显著更低，去掉（Experiment 6.2 节）。C（T1 只在手停住时一次执行 8 块，`LatentPolicyAgent` 的新参数 `stuck_window`、`stuck_radius`、`stuck_execute`，经官方 `evaluate.py --configs` 传入 `{"generate":16,"execute":1,"noise":0,"stuck_window":200,"stuck_radius":0.01,"stuck_execute":8}`；评估 `outputs/eval/gcp/n100/ft-slot-10k-stuck200-noise0/`，带事件记录 `outputs/diagnosis/gcp/ft-slot-10k-stuck200/`）1.91 → 2.43，显著，保留（Experiment 6.3 节）。**现在最好的系统是 T1 + C**；训练新模块仍从 T1 出发。这部分 agent 代码还没有提交。
+- 方案 3.3（子目标作为策略的输入，再用自己的成功再训练）用户 2026-12-11 认可：先做子目标输入，再做用自己的成功再训练。测试时策略能否读子目标图像，用户在向 TA 确认，确认前不动手。做方案前的离线探针 `scripts/test/goal_probe.py`（Experiment 7.1 节），结果 `outputs/diagnosis/gcp/goal-probe/goal_probe.json`；用到的不加噪声的脚本运行在 `dataset/script-clean-slot-self-collected/`（`demo-val`：新示范验证划分的 300 个场景；`eval-val`：评估的 100 个场景）。之后的每个新模块都从当前最好的模型继续训练，与它配对，平均峰值高的成为新的最好模型（用户 2026-12-10 定）。
 - 用户 2026-12-09 定：只做有理由能提高最终成功率的实验，不再做优先级低的对照；只是在几种设计里选一种的实验（例如选抓取顺序），先报告，由用户决定做不做。
 - 每一步做完向用户汇报，批准后再做下一步。训练开始前先告诉用户预计耗时。
 

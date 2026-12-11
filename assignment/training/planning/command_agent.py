@@ -24,6 +24,8 @@ class CommandPolicyAgent(LatentPolicyAgent):
         self.memory = from_env(env)
         env.close()
         super().__init__(policy_path, device, **kwargs)
+        if self.stuck_memory is not None:
+            raise ValueError('stuck_window, stuck_radius and stuck_execute are implemented in LatentPolicyAgent.step only')
         if self.info.get('extra_input') != 'command':
             raise ValueError('this policy has no command input; use LatentPolicyAgent or ProprioPolicyAgent')
         self.c_mean = torch.tensor(self.info['command_mean'], dtype=torch.float32, device=device)
