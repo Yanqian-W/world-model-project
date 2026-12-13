@@ -23,7 +23,17 @@ Evaluation on the validation demonstrations, with the subgoal taken
              run whose placed count exceeds the anchor's, ahead80 the frame of that run 80 steps after the anchor's
              time. This is the kind of subgoal available at test time, a scripted run of the scene; 80 % of the
              validation demonstrations have execution noise, so their trajectories differ from it.
+  predicted  (milestone only, with --goal-model) the goal model's prediction from the episode's first frame and
+             the frame's placed count (4 placed: the prediction for the fourth box), so no rendered subgoal at all
+             (assignment.training.training.goal_model)
+  mean       (milestone only, with --goal-model) the training mean of the milestone latent for that placed count,
+             the same for every scene: what is left of the gain when the subgoal carries no scene information
 Metrics: MSE of the first block and of the whole chunk, over all frames and by scripted phase.
+
+With --train-goal-models (goal_model.py checkpoints trained with --folds N --holdout i, one per fold) the milestone
+probes are trained on predicted subgoals instead of the same episode's: each training frame gets the prediction,
+from its episode's first frame and its placed count, of the model that left its scene out (cross-fitting), so the
+probe learns how far to trust a predicted subgoal, as a policy trained with the goal model would.
 
 With --stall-run (a diagnose_failures.py run of an image-only policy) and --clean-eval (noise-free scripted runs
 of the evaluation scenes), the probes are also applied to the frames of the run's stopped episodes (no grasp
@@ -153,6 +163,11 @@ def main():
     p.add_argument('--clean-val', type=Path, required=True, help='Noise-free scripted runs of the validation scenes')
     p.add_argument('--clean-eval', type=Path, help='Noise-free scripted runs of the evaluation scenes (with --stall-run)')
     p.add_argument('--stall-run', type=Path, help='diagnose_failures.py run of an image-only policy')
+    p.add_argument('--goal-model', type=Path, help='goal_model.pt: adds the predicted and mean milestone subgoals')
+    p.add_argument('--train-goal-models', nargs='+', type=Path,
+                   help='Cross-fitted goal_model.pt files: train the milestone probes on their predictions')
+    p.add_argument('--goals', nargs='+', choices=GOALS, default=list(GOALS))
+    p.add_argument('--modes', nargs='+', choices=MODES, default=list(MODES))
     p.add_argument('--steps', type=int, default=4000)
     p.add_argument('--batch', type=int, default=4096)
     p.add_argument('--seed', type=int, default=0)
@@ -174,9 +189,26 @@ def main():
     readout = lambda z: np.c_[norm(z), np.ones(len(z), np.float32)]@W
     rdim = W.shape[1]
 
+    model = None
+    if args.goal_model is not None:
+        from assignment.training.training.goal_model import STAGES, load
+        model, gm_mean, gm_std = load(args.goal_model, dev)
+        if not (np.allclose(gm_mean, z_mean) and np.allclose(gm_std, z_std)):
+            raise ValueError('the goal model was trained with another latent normalization than --init')
+        mean_k = np.stack([train.z[train.goal['milestone'][train.placed == j]].mean(0) for j in range(STAGES)])
+
     def goal_latents(data, kind, source, idx):
         if source == 'same':
             return data.z[data.goal[kind][idx]]
+        if source in ('predicted', 'mean'):
+            k = np.minimum(data.placed[idx], STAGES-1)
+            if source == 'mean':
+                return mean_k[k]
+            z0 = torch.from_numpy(norm(data.z[data.start[data.episode[idx]]])).to(dev)
+            with torch.no_grad():
+                g = torch.cat([model(z0[i:i+8192], torch.from_numpy(k[i:i+8192]).to(dev))
+                               for i in range(0, len(idx), 8192)]).cpu().numpy()
+            return g*z_std+z_mean
         out = np.empty((len(idx), data.z.shape[1]), np.float32)
         for j, t in enumerate(idx):
             zc, pc = clean[data.seeds[data.episode[t]]]
@@ -194,19 +226,47 @@ def main():
     phases = sorted(set(val.phase))
     zv = torch.from_numpy(norm(val.z)).to(dev)
     rzv = torch.from_numpy(readout(val.z)).to(dev)
-    gval = {(k, s): goal_latents(val, k, s, val_idx) for k in GOALS for s in ('same', 'clean')}
+    predicted_train = None
+    if args.train_goal_models:
+        if model is None or args.goals != ['milestone']:
+            raise ValueError('--train-goal-models needs --goal-model and --goals milestone')
+        folds = {}
+        for path in args.train_goal_models:
+            m, m_mean, m_std, (n, holdout) = load(path, dev, fold=True)
+            if not (np.allclose(m_mean, z_mean) and np.allclose(m_std, z_std)):
+                raise ValueError(f'{path} was trained with another latent normalization than --init')
+            folds[holdout] = (n, m)
+        n = next(iter(folds.values()))[0]
+        if sorted(folds) != list(range(n)) or any(v[0] != n for v in folds.values()):
+            raise ValueError(f'--train-goal-models must hold one model per fold 0..{n-1}')
+        seed = np.asarray(train.seeds)[train.episode]
+        k = np.minimum(train.placed, STAGES-1)
+        predicted_train = np.empty_like(train.z)
+        with torch.no_grad():
+            for holdout, (_, m) in folds.items():
+                rows = np.flatnonzero(seed % n == holdout)
+                z0 = torch.from_numpy(norm(train.z[train.start[train.episode[rows]]])).to(dev)
+                predicted_train[rows] = torch.cat([m(z0[i:i+8192], torch.from_numpy(k[rows[i:i+8192]]).to(dev))
+                                                   for i in range(0, len(rows), 8192)]).cpu().numpy()
+        predicted_train = predicted_train*z_std+z_mean
+        report['train_goal'] = 'predicted (cross-fitted)'
+    sources = {k: ('same', 'clean')+(('predicted', 'mean') if model is not None and k == 'milestone' else ())
+               for k in GOALS}
+    gval = {(k, s): goal_latents(val, k, s, val_idx) for k in args.goals for s in sources[k]}
     probes = {}
     Zt = torch.from_numpy(norm(train.z)).to(dev)
     Rt = torch.from_numpy(readout(train.z)).to(dev)
     At = torch.from_numpy(train.actions).to(dev)
     Lt = torch.from_numpy(train.limit).to(dev)
     Gt = {k: torch.from_numpy(v).to(dev) for k, v in train.goal.items()}
+    if predicted_train is not None:
+        Pt, PRt = torch.from_numpy(norm(predicted_train)).to(dev), torch.from_numpy(readout(predicted_train)).to(dev)
     offsets = torch.arange(HORIZON, device=dev)
-    for kind in GOALS:
-        for mode in MODES:
-            if mode == 'none' and kind != GOALS[0]:
-                probes[(kind, mode)] = probes[(GOALS[0], mode)]
-                report['results'][f'{kind}/{mode}'] = report['results'][f'{GOALS[0]}/{mode}']
+    for kind in args.goals:
+        for mode in args.modes:
+            if mode == 'none' and kind != args.goals[0]:
+                probes[(kind, mode)] = probes[(args.goals[0], mode)]
+                report['results'][f'{kind}/{mode}'] = report['results'][f'{args.goals[0]}/{mode}']
                 continue
             torch.manual_seed(args.seed)
             gen = torch.Generator(dev).manual_seed(args.seed)
@@ -218,8 +278,12 @@ def main():
                 steps = idx[:, None]+offsets
                 m = steps < Lt[idx][:, None]
                 y = At[torch.minimum(steps, Lt[idx][:, None]-1)]
-                gi = Gt[kind][idx]
-                pred = net(Zt[idx], Zt[gi], Rt[idx], Rt[gi]).view(len(idx), HORIZON, -1)
+                if predicted_train is None:
+                    gi = Gt[kind][idx]
+                    g, rg = Zt[gi], Rt[gi]
+                else:
+                    g, rg = Pt[idx], PRt[idx]
+                pred = net(Zt[idx], g, Rt[idx], rg).view(len(idx), HORIZON, -1)
                 loss = (((pred-y)**2).mean(-1)*m).sum()/m.sum()
                 opt.zero_grad()
                 loss.backward()
@@ -229,7 +293,7 @@ def main():
             probes[(kind, mode)] = net
             res = {}
             with torch.no_grad():
-                for source in ('same', 'clean'):
+                for source in sources[kind]:
                     gn = gval[(kind, source)]
                     g = torch.from_numpy(norm(gn)).to(dev)
                     rg = torch.from_numpy(readout(gn)).to(dev)
@@ -268,7 +332,7 @@ def main():
         with torch.no_grad():
             z, g = torch.from_numpy(norm(zs)).to(dev), torch.from_numpy(norm(gs)).to(dev)
             rz, rg = torch.from_numpy(readout(zs)).to(dev), torch.from_numpy(readout(gs)).to(dev)
-            for mode in MODES:
+            for mode in args.modes:
                 net = probes[('milestone', mode)]
                 pred = net(z, g, rz, rg).view(len(zs), HORIZON, 5, 25).cpu().numpy()
                 raw = np.clip(pred*a_std.reshape(5, 25)+a_mean.reshape(5, 25), -1, 1)

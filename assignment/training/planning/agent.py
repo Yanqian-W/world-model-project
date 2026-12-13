@@ -98,6 +98,11 @@ class LatentPolicyAgent:
     def end(self):
         return {} if self.stuck_memory is None else dict(stuck_steps=np.asarray(self.stuck_steps, np.int32))
 
+    def _extra(self, z):
+        """The policy's extra input (DFPolicy proprio) for the frame latent z (normalized), or None: none (this
+        class). Subclasses that condition the policy on something the agent computes from the frames override it."""
+        return None
+
     @torch.no_grad()
     def step(self, frame):
         if self.stuck_memory is not None and self.pending is not None:
@@ -114,8 +119,10 @@ class LatentPolicyAgent:
                 execute, self.last_stuck = self.stuck_execute, len(self.wrist)-1
                 self.stuck_steps.append(STRIDE*self.last_stuck)
             ctx = [self.history[0]]*(self.policy.cfg.context-len(self.history))+self.history
+            extra = self._extra(self.history[-1])
             blocks = self.policy.sample(torch.stack(ctx)[None], self.generate, self.n_steps, self.lag,
-                                        self.generator, noise=self.noise, start=self.start)[0, :execute].cpu().numpy()
+                                        self.generator, proprio=None if extra is None else extra[None],
+                                        noise=self.noise, start=self.start)[0, :execute].cpu().numpy()
             raw = np.clip(blocks*self.a_std+self.a_mean, -1, 1).reshape(-1, STRIDE, RAW_ACTION_DIM)
             self.queue = list(raw)
         block = self.queue.pop(0)

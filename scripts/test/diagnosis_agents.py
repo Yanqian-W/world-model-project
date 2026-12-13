@@ -20,6 +20,12 @@
   align_oracle      as proprio, but while the hand comes down on a box the horizontal part of the wrist
                     action is replaced by the scripted controller's step to its grasp pose of that box:
                     the upper bound for grasp alignment
+  subgoal           one-sample policy conditioned on subgoals generated from the first frame
+                    (assignment/training/planning/subgoal_agent.py; finetune_goal.py)
+  align             one-sample policy conditioned on the alignment offset estimated from the frame
+                    (assignment/training/planning/align_agent.py; finetune_align.py); also records the true offset
+  align_truth       the same policy given the true offset read from the simulator (upper bound for the estimate);
+                    also records the estimate
 
 switch and sim sample the same 16 candidates per step as the baseline and log every replanning step.
 """
@@ -32,9 +38,11 @@ from assignment.training.data.cache import RAW_ACTION_DIM, STRIDE
 from assignment.training.data.signals import row_lifted, tower
 from assignment.training.data.student_starts import pregrasp_box, pregrasp_constants
 from assignment.training.planning.agent import GoalPlanningAgent, LatentPolicyAgent
+from assignment.training.planning.align_agent import AlignPolicyAgent
 from assignment.training.planning.command_agent import CommandPolicyAgent
 from assignment.training.planning.proprio_agent import ProprioPolicyAgent
 from assignment.training.planning.relocalize import RelocalizingPlanningAgent
+from assignment.training.planning.subgoal_agent import SubgoalPolicyAgent
 
 import sim_branch
 
@@ -343,7 +351,44 @@ class AlignOracleAgent(ProprioPolicyAgent):
         return _PatchedBlock(super().step(frame), self._align)
 
 
+class AlignRecordAgent(AlignPolicyAgent):
+    """AlignPolicyAgent that also records, at every decision, the true alignment offset (state_variables.from_env
+    with nearest_box, the estimator's definition) read from the simulator; the policy still gets the estimate.
+    end() adds align_truth (decisions, 3) beside align_estimate. Diagnostic only."""
+
+    use_truth = False
+
+    def begin(self, env, scene_seed):
+        from assignment.training.data.scripted import box_grasps
+        self.env, self.grasps = env, box_grasps(env.env, scene_seed, full_grip=True)
+
+    def reset(self, seed=None):
+        super().reset(seed)
+        self.truths = []
+
+    def end(self):
+        return dict(super().end(), align_truth=np.asarray(self.truths, np.float32).reshape(-1, 3))
+
+    def _extra(self, z):
+        from assignment.training.data.state_variables import from_env, nearest_box
+        from assignment.training.training.finetune_align import ALIGN, align_features
+        estimate = super()._extra(z)
+        sim = self.env.env
+        truth = from_env(sim, nearest_box(sim, self.grasps), self.grasps)[ALIGN]
+        self.truths.append(truth)
+        if not self.use_truth:
+            return estimate
+        return align_features(torch.from_numpy(truth)[None].to(self.device))[0]
+
+
+class AlignTruthAgent(AlignRecordAgent):
+    """Upper bound for the estimate: the policy gets the true alignment offset; the estimate is only recorded."""
+
+    use_truth = True
+
+
 VARIANTS = dict(switch=SwitchAgent, sim=SimSelectionAgent, reloc=RelocalizingPlanningAgent,
                 takeover=TeacherTakeoverAgent, takeover_planner=PlannerTakeoverAgent,
                 takeover_script=ScriptTakeoverAgent, proprio=ProprioPolicyAgent, align_oracle=AlignOracleAgent,
-                command=CommandPolicyAgent)
+                command=CommandPolicyAgent, subgoal=SubgoalPolicyAgent,
+                align=AlignRecordAgent, align_truth=AlignTruthAgent)

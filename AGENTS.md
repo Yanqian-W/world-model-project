@@ -18,25 +18,28 @@
 
 | 目录 | 内容 |
 |---|---|
-| `assignment/training/data/` | 数据采集、缓存、teacher（`teacher.py`）、事件标注（`signals.py`）、任务环境（`task.py`）、脚本示范采集（`collect_script.py`，标签是脚本的干净动作，同时记录 proprio）、DAgger 采集（`collect_dagger.py`：学生闭环运行，脚本接管并在它到达的状态上打标签；学生带 proprio 输入时加 `--proprio`）、对已采的 DAgger 数据重打标签（`relabel_dagger.py` 用改过的脚本专家，`label_teacher.py` 用 teacher）；`scripted.py` 的 `resume_script` 从任意状态启动脚本，DAgger 采集和脚本接管的诊断都用它；`relative_pose.py` 定义"手与箱子的相对位姿"输入（每个箱子 6 维，共 24 维，读仿真器真值，只作诊断）；残差专家：`student_starts.py`（"手正下降去抓某个箱子"的条件 `pregrasp_box`，以及回放学生的闭环记录、把满足条件的状态存成开局状态）、`residual_expert.py`（专家是冻结的 teacher 加残差；`GraspEnv` 从学生的状态开局，第一阶段到抬稳为止；`PlaceEnv` 是第二阶段，到箱子放进塔里为止；残差网络 `Residual` 和它的存取；`ResidualExpert` 在任意状态上给出训练好的专家的下一个动作块）、`label_expert.py`（用残差专家给学生的闭环记录打标签：抓取阶段的帧用专家，其余用 teacher；同时存每帧的相对位姿）；`command_memory.py`（agent 对自己指令的记忆：从固定起点按环境的规则累加自己执行的动作，得到指令目标从开局以来的变化量，测试时合规） |
-| `assignment/training/training/` | 世界模型（`jepa.py`）、策略（`policy.py`，`proprio_dim` 默认为 0，即发布的策略）、训练和微调脚本；`finetune_policy.py` 从已有权重微调策略，可用脚本示范或原始缓存，可加 proprio 输入，`--command` 加 25 维的指令目标变化量输入，`--min-placed 4` 只用放满的 episode，`--scratch` 从头训练（只沿用 `--init` 的配置和归一化）；`--drop-phase settle` 训练时把脚本这些阶段的帧从示范里剪掉、前后接上（变化量在完整序列上算好再剪）；出发点已带变化量输入时，`--command` 沿用它的归一化；指令目标变化量的函数 `command_inputs`、`use_command` 在这个文件里，`finetune_dagger.py` 从这里导入；`finetune_dagger.py` 是 DAgger 微调的独立入口，每个 batch 按固定比例混合脚本示范和 DAgger 数据；策略的输入跟随 `--init`，出发点带 proprio（如 `ft-script-proprio`）时训练也带；`--proprio` 给只看图像的出发点新增 proprio 输入（初始化为 0，训练开始时与出发点相同）；`--command` 改为新增 25 维的指令目标变化量（`command_memory.py`，接法同 proprio，测试时合规）；`train_residual.py` 用 PPO 训练残差专家的残差，每个 episode 从学生到达的状态开局（`--stage lift` 或 `place`） |
-| `assignment/training/planning/` | planner（`agent.py`）、带重新定位和整段打分开关的 planner（`relocalize.py`，开关全关时与 baseline 相同）、官方评估（`evaluate.py`）、子目标生成（`goals.py`）、带 proprio 输入的无规划 agent（`proprio_agent.py`，评估时读 `env.proprio()`，只作诊断，只能用诊断脚本评估）、带指令目标变化量的无规划 agent（`command_agent.py`，只读图像，由自己返回的动作累加记忆；官方评估用 `--kind command`） |
+| `assignment/training/data/` | 数据采集、缓存、teacher（`teacher.py`）、事件标注（`signals.py`）、任务环境（`task.py`）、脚本示范采集（`collect_script.py`，标签是脚本的干净动作，同时记录 proprio）、DAgger 采集（`collect_dagger.py`：学生闭环运行，脚本接管并在它到达的状态上打标签；学生带 proprio 输入时加 `--proprio`）、对已采的 DAgger 数据重打标签（`relabel_dagger.py` 用改过的脚本专家，`label_teacher.py` 用 teacher）；`scripted.py` 的 `resume_script` 从任意状态启动脚本，DAgger 采集和脚本接管的诊断都用它；`relative_pose.py` 定义"手与箱子的相对位姿"输入（每个箱子 6 维，共 24 维，读仿真器真值，只作诊断）；残差专家：`student_starts.py`（"手正下降去抓某个箱子"的条件 `pregrasp_box`，以及回放学生的闭环记录、把满足条件的状态存成开局状态）、`residual_expert.py`（专家是冻结的 teacher 加残差；`GraspEnv` 从学生的状态开局，第一阶段到抬稳为止；`PlaceEnv` 是第二阶段，到箱子放进塔里为止；残差网络 `Residual` 和它的存取；`ResidualExpert` 在任意状态上给出训练好的专家的下一个动作块）、`label_expert.py`（用残差专家给学生的闭环记录打标签：抓取阶段的帧用专家，其余用 teacher；同时存每帧的相对位姿）；`command_memory.py`（agent 对自己指令的记忆：从固定起点按环境的规则累加自己执行的动作，得到指令目标从开局以来的变化量，测试时合规）；用自己成功的片段再训练（Experiment 3.4）：`collect_rollouts.py`（按官方评估的循环和 agent 在训练场景上跑闭环，存每帧 latent、每个控制步执行的动作、手停住时的触发、proprio 和箱子真值）、`self_segments.py`（按放置片段筛选：一次抓好、抬起前合拢到位、剪掉停手部分后不超过每级的时长上限、塔里箱子不永久离开，写 `segments.json`）、`outcomes.py`（抓取尝试的结果、塔里稳定的箱子、离塔，分析脚本和筛选共用）；方案 3.6：`demo_variables.py`（在仿真器里回放脚本示范，逐帧算出候选变量，定义与估计器相同，回放时核对箱子位姿），`state_variables.py`（候选变量：对位偏差、往塔上放的水平偏差和高度差；离手最近的箱子；手在图像中的位置），`scripted.resume_script` 的 `order_rule`、`full_grip`、`lower_radius`（接着下放） |
+| `assignment/training/training/` | 世界模型（`jepa.py`）、策略（`policy.py`，`proprio_dim` 默认为 0，即发布的策略）、训练和微调脚本；`finetune_policy.py` 从已有权重微调策略，可用脚本示范或原始缓存，可加 proprio 输入，`--command` 加 25 维的指令目标变化量输入，`--min-placed 4` 只用放满的 episode，`--scratch` 从头训练（只沿用 `--init` 的配置和归一化）；`--drop-phase settle` 训练时把脚本这些阶段的帧从示范里剪掉、前后接上（变化量在完整序列上算好再剪）；出发点已带变化量输入时，`--command` 沿用它的归一化；指令目标变化量的函数 `command_inputs`、`use_command` 在这个文件里，`finetune_dagger.py` 从这里导入；`finetune_self.py` 是用自己成功的片段再训练的独立入口（示范和片段按固定比例混合，塔里已有 2、3 个时的片段加权）；`goal_model.py` 是从第一帧生成子目标的小网络（Experiment 3.5、7.2，`--folds`、`--holdout` 做交叉拟合，`--self` 加闭环记录里按格子顺序的里程碑；`scene_goals`、`subgoal_features` 给出策略的子目标输入）；`count_model.py` 从当前帧的 latent 估计塔里的箱子数（官方计数），测试时用它选第几个子目标；`finetune_goal.py` 是带子目标输入的微调入口（数据同 `finetune_self.py`；`--mode k` 只给当前计数的子目标，`--mode all` 给全部四个；训练帧的子目标来自没见过该场景的折模型 `--goal-folds`，计数用真值；测试时用的生成器和计数网络的路径存在权重的 info 里）；`finetune_align.py` 是带对位偏差输入的微调入口（方案 3.6 第 3 步：示范的真值来自 `demo_variables.py`，每个 batch 从估计器在学生验证帧上的实际误差里按档抽误差；测试时用的估计器路径存在权重的 info 里）；`finetune_student.py` 在示范之外混入学生自己状态上的脚本标签（方案 3.7：只计腕部水平方向，去掉合拢、松手时被压着的状态；出发点可以是只看图像的策略或 `finetune_align.py` 的策略）；`estimator.py` 从图像估计方案 3.6 的候选变量（`--source cnn128`、`vit128`：世界模型编码器的副本一起训练、`cnn384`、`crop`：手定位后在 384 px 上裁剪），在学生自己的帧上训练，报告误差和每次决策的用时，`--full` 在逐帧渲染的验证 episode 上拟合噪声模型（每条 episode 的固定偏移、相邻决策的相关、随偏差大小变化的幅度）；`finetune_dagger.py` 是 DAgger 微调的独立入口，每个 batch 按固定比例混合脚本示范和 DAgger 数据；策略的输入跟随 `--init`，出发点带 proprio（如 `ft-script-proprio`）时训练也带；`--proprio` 给只看图像的出发点新增 proprio 输入（初始化为 0，训练开始时与出发点相同）；`--command` 改为新增 25 维的指令目标变化量（`command_memory.py`，接法同 proprio，测试时合规）；`train_residual.py` 用 PPO 训练残差专家的残差，每个 episode 从学生到达的状态开局（`--stage lift` 或 `place`） |
+| `assignment/training/planning/` | planner（`agent.py`）、带重新定位和整段打分开关的 planner（`relocalize.py`，开关全关时与 baseline 相同）、官方评估（`evaluate.py`）、子目标生成（`goals.py`）、带 proprio 输入的无规划 agent（`proprio_agent.py`，评估时读 `env.proprio()`，只作诊断，只能用诊断脚本评估）、带指令目标变化量的无规划 agent（`command_agent.py`，只读图像，由自己返回的动作累加记忆；官方评估用 `--kind command`）、带子目标的无规划 agent（`subgoal_agent.py`，第一帧生成子目标，官方评估用 `--kind subgoal`，带事件记录的评估用 `--variant subgoal`）、带对位偏差的无规划 agent（`align_agent.py`，每次决策用估计器读当前帧，官方评估用 `--kind align`；带事件记录的评估用 `--variant align`，另记每次决策的真值，`--variant align_truth` 给策略真值作上界、另记估计值） |
 | `cube_pick/` | MuJoCo 仿真器 |
-| `scripts/test/` | 诊断工具：`diagnose_failures.py`（带事件记录和视频的评估，另存每个控制步的箱子真值 `truth_*`；`--variant align_oracle` 是把手对准的上界，存档的实验记录 [Experiment_20261208](docs/cn/archive/Experiment_20261208.md) 实验 8）、`replay_subgoals.py`（离线复算子目标规则）、`compare_runs.py`（多次运行的同场景配对比较）、`tower_departures.py`（已在塔里的箱子怎么离开的：被抓走、被手碰倒、被手里的箱子撞倒、没有接触；以及只算稳定在塔里的箱子时的峰值，读 `diagnose_failures.py` 存的真值，要 `PYTHONPATH=.:scripts/test`；回到塔里且最大位移不超过 10 mm 的不算离塔，那只是手接触）、`attempt_outcomes.py`（每次抓取尝试的结果：放好、抬起后掉落、没抬起来；`--by-script-order` 按是否抓脚本计划的下一个箱子分组；`--by-alignment` 把对准上界的运行按抓取开始时手是否已对准分组）、`demo_offline_error.py`（策略在脚本示范上的离线预测误差，按脚本阶段分组，存档实验记录的实验 5）、`demo_coverage.py`（评估运行的每一帧离脚本示范有多远，以及抓取结果和它的关系，存档实验记录的实验 5）、`evaluate_expert.py`（残差专家从留出的学生状态出发的成功率：按塔高、按开局偏差、按开局时手的高度，以及残差的腕部步长；存档实验记录的实验 9；`--stage place` 评估第二阶段，即做到放好）、`expert_label_probe.py`（只用学生的输入能否预测残差专家的标签，存档实验记录的实验 10）、`command_memory_check.py`（累加的指令目标变化量与真值的差，存档实验记录的实验 11）、`memory_probe.py`（哪种合规的记忆能帮助预测专家的动作：变化量、历史帧、第一帧，存档实验记录的实验 11；要 `PYTHONPATH=.:scripts/test`）、`render_grasp_frames.py`（回放学生的闭环记录，渲染抓取阶段的图像）、`generate_alignment_frames.py`（不运行策略，在仿真器里生成带对位偏差真值的图像）、`alignment_estimator.py`（从图像估计对位偏差，存档实验记录的实验 10）、`diagnosis_agents.py` 和 `sim_branch.py`（掉落后切换见 存档实验记录的实验 1，teacher 接管和脚本接管见实验 3；仿真器打分实验尚未运行过） |
-| `scripts/` | 课程原有的入口脚本，以及以后会反复用的工具：`replay_demos.py`（回放自采的脚本示范，核对与记录是否一致，并录带标注的视频）、`replay_dagger.py`（同样回放 DAgger 数据，另外核对标签并录下标签执行出来的片段）。为某个实验或诊断写的脚本放 `scripts/test/` |
+| `scripts/test/` | 诊断工具：`diagnose_failures.py`（带事件记录和视频的评估，另存每个控制步的箱子真值 `truth_*` 和 proprio `proprio`，两者只供离线分析，agent 读不到；2026-12-12 之前的运行没有 `proprio`；`--variant align_oracle` 是把手对准的上界，存档的实验记录 [Experiment_20261208](docs/cn/archive/Experiment_20261208.md) 实验 8）、`replay_subgoals.py`（离线复算子目标规则）、`compare_runs.py`（多次运行的同场景配对比较）、`tower_departures.py`（已在塔里的箱子怎么离开的：被抓走、被手碰倒、被手里的箱子撞倒、没有接触；以及只算稳定在塔里的箱子时的峰值，读 `diagnose_failures.py` 存的真值，要 `PYTHONPATH=.:scripts/test`；回到塔里且最大位移不超过 10 mm 的不算离塔，那只是手接触）、`attempt_outcomes.py`（每次抓取尝试的结果：放好、抬起后掉落、没抬起来；`--by-script-order` 按是否抓脚本计划的下一个箱子分组；`--by-alignment` 把对准上界的运行按抓取开始时手是否已对准分组）、`demo_offline_error.py`（策略在脚本示范上的离线预测误差，按脚本阶段分组，存档实验记录的实验 5）、`demo_coverage.py`（评估运行的每一帧离脚本示范有多远，以及抓取结果和它的关系，存档实验记录的实验 5）、`evaluate_expert.py`（残差专家从留出的学生状态出发的成功率：按塔高、按开局偏差、按开局时手的高度，以及残差的腕部步长；存档实验记录的实验 9；`--stage place` 评估第二阶段，即做到放好）、`expert_label_probe.py`（只用学生的输入能否预测残差专家的标签，存档实验记录的实验 10）、`command_memory_check.py`（累加的指令目标变化量与真值的差，存档实验记录的实验 11）、`memory_probe.py`（哪种合规的记忆能帮助预测专家的动作：变化量、历史帧、第一帧，存档实验记录的实验 11；要 `PYTHONPATH=.:scripts/test`）、`render_grasp_frames.py`（回放学生的闭环记录，渲染抓取阶段的图像）、`generate_alignment_frames.py`（不运行策略，在仿真器里生成带对位偏差真值的图像）、`alignment_estimator.py`（从图像估计对位偏差，存档实验记录的实验 10）、`stage_analysis.py`（每级抓取结果、是否抓格子顺序的下一个、各级的到达和停手、掉落位置、离塔、短暂计数、手停住时执行 8 块的触发，Experiment 5.5、6.2、6.3 节）、`failure_kinds.py`（所有失败按种类分、松手时与塔顶的水平距离，Experiment 6.3 节）、`grasp_geometry.py`（每次抓取开始时腕部相对脚本抓取位姿的偏差和最大合拢程度，没抬起来的按没对准、合拢不到位分；读 `diagnose_failures.py` 存的 `proprio`）、`chunk_sizes.py`（停手帧、抓取前后的帧和示范各阶段上预测的每块动作大小，停手帧最近邻的示范阶段，要 GPU）、`paired_eval.py`（两次官方评估的同场景配对差和标准误）、`goal_order_check.py`（子目标文件所用脚本的抓取顺序与格子顺序是否一致）、`variable_labels.py`（方案 3.6：在闭环记录上用脚本打标签，`--check` 核对标签）、`variable_probe.py`（哪个候选变量帮助预测脚本的动作）、`render_student_frames.py`（回放闭环记录，渲染 128 px 和 384 px 的帧和变量）、`generate_variable_frames.py`（在仿真器里生成带已知变量的图像，只在样本不够时用）、`diagnosis_agents.py` 和 `sim_branch.py`（掉落后切换见 存档实验记录的实验 1，teacher 接管和脚本接管见实验 3；仿真器打分实验尚未运行过） |
+| `scripts/` | 课程原有的入口脚本，以及以后会反复用的工具：`replay_demos.py`（回放自采的脚本示范，核对与记录是否一致，并录带标注的视频）、`replay_dagger.py`（同样回放 DAgger 数据，另外核对标签并录下标签执行出来的片段）、`watch_train.py`（等训练到某一步的验证、loss 非有限、日志停止增长或驱动进程结束时退出）。为某个实验或诊断写的脚本放 `scripts/test/` |
 | `scripts/runpod/` | Pod 的开机初始化和环境安装脚本 |
 | `scripts/gcp/` | Google Cloud VM 的环境脚本（`env.sh`，见 3.1 节） |
-| `tests/` | 单元测试：`python -m unittest discover -s tests -v`（先设好 `MUJOCO_GL=egl`，否则有 1 个测试报错） |
+| `tests/` | 单元测试：`python -m unittest discover -s tests -v`（先设好 `MUJOCO_GL=egl`，否则有 1 个测试报错。GCP 上设好之后仍有 1 个报错：`test_recording_v2.CollectorCLI` 把子进程的 `PYTHONPATH` 换成临时目录，而 `.venv` 里没有安装本仓库，子进程 import 不到 `cube_pick`；与代码无关） |
 
 ## 2. 协作约定
 
 - **用中文回复用户**，包括简短的进度通知。仓库里的文档也用中文；代码、命令、标识符保持原样。
+- **跟用户说时间一律用纽约时间**（用户 2026-12-12 定），包括进度、预计完成时间和日志里的时刻。机器和日志用的是 UTC，要换算：冬令时（EST）是 UTC−5，夏令时（EDT，3 月第二个周日到 11 月第一个周日）是 UTC−4。不确定时用 `TZ=America/New_York date` 核对。
 - **新的分析口径先和用户确认**。不要自行发明分类、阈值或标签，然后写进脚本、输出或视频。优先使用仓库已有的信号，例如 `signals.events`。
 - **不破坏基线复现**。新的 planner 或策略做成新类、新参数或新脚本，保证官方命令仍能复现基线结果。
 - **不同的训练流程用各自的入口文件**（用户 2026-11-22 定）。DAgger 微调是 `finetune_dagger.py`，标准微调 `finetune_policy.py` 不为它改动；要复用的类和函数从已有文件导入。
 - **汇报和文档里不用自己起的叫法**（用户 2026-11-26 定）。直接说做了什么，例如"把腕部水平方向的动作换成用真值算出的动作"，不要另起"补丁"这类名字；用户已经在用的词可以用。
 - **方法要有新意、讲得成故事**（用户 2026-11-26 定）。这是要写成报告的课程项目：改脚本这类手写规则只作对照和上界，不当作方法本身；其他组 12 月 1 日展示的做法可以作对照，不照搬（用户 2026-12-08 定）；提方案时说明与最接近的近期工作有什么不同，引用核对过的 2024 年以后的文献（在 `docs/cn/archive/Policy_20261208.md`）。
 - **测试时 agent 只读两路相机图像**（课程 TA 的答复，2026-12）。评估的 agent 不能调用 `env.proprio()` 或读任何仿真器状态；proprio 和特权状态只用于训练。自己执行过的动作可以作为记忆，但要从 0 开始累加（指令目标从开局以来的变化量），因为腕部指令目标的绝对值泄露了第一个箱子的位置。读真值的运行只作诊断或上界。详见 [Experiment.md](docs/cn/Experiment.md) 1.2 节。
+- **最后可能还有留出的测试集**（导师的说法，用户 2026-12-12 转述）：不一定能为它预先在仿真器里渲染子目标，所以最终系统不能依赖为评估场景渲染的子目标文件（包括官方的 `goals.npz`），只能用测试时从图像得到的信息，例如从第一帧生成子目标；渲染的子目标只作对照和上界。
+- **评分要求允许改什么**（课程的评分要求，用户 2026-12-12 转述）："You may change how evaluate.py builds your agent. Do not change the scenes, seeds, horizon, target count or metric." 也就是可以改 `evaluate.py` 构造 agent 的方式（agent 的类、参数、读哪些文件，例如自己生成的子目标），但不能改场景、seed、episode 长度（1795 步）、目标箱子数（4）和指标（`max_placed`）。评估时可以提高相机分辨率（课程 TA 的答复，2026-12-12；官方脚本的 `--resolution`，默认 128）：报告里要写明分辨率，处理更大图像多花的时间计入 agent 的用时（官方脚本每条 episode 记录的 `agent_s`）。不改官方评估的流程：384 px 的渲染与现有的 128 px 渲染并列（都在环境一侧），估计器处理它的时间在 `agent.step` 里，自然计入用时；世界模型和策略都是在 128 px 上训练的，提高分辨率时它们的输入仍要是 128 px。
 - **代码保持简洁，错误优先暴露**。不写防御性代码和 fallback：不用 `try/except` 吞掉异常或换成默认结果；不用 `x or 默认值` 这类写法掩盖本应存在的输入；不自动退回 CPU 或别的配置；不对不会越界的下标做截断。出了问题就让它直接报错，再去修根因。输入不对时显式 `raise`（例如目录里没有 episode）是应该的。可以保留的分支只有两种：断点续跑时跳过已完成的项；语义上本来就可能为空或不发生的情况（例如没有触发接管的 episode），这种要在 docstring 里写明。
 - **评估一律用官方脚本 `assignment.training.planning.evaluate`**（用户 2026-12-08 定）。开发阶段只用采样 seed 0，场景数与之前的评估一致（`--scenes 100 --sample-seeds 0`）；方法定下来之后，最终评估才跑全部 seed（`--scenes 300 --sample-seeds 0 2 3`）。新方法与已有的对照结果同场景配对。官方脚本不记录每次抓取的事件，要做抓取层面的分析时先问用户。
 - **没有用户授权，永远不重跑对照**（用户 2026-12-10 定）。时间宝贵，之后还可能换机器，现在重跑的对照到时也白跑。换驱动、换机器之后，新方法照样与已有的对照结果配对；到最后整理报告时，再请示用户要不要重跑对照。
@@ -100,9 +103,10 @@ checkpoints/bc/step-050000.pt                     teacher
 dataset/goals/scripted-val300-every80/goals.npz   300 个验证场景的子目标
 dataset/derived/jepa-cache-4cube-20k/             官方示范的索引和动作块（6.2 GB，与下一项一起）
 dataset/derived/latents-smwm-c3/                  官方示范每一帧的 latent
+checkpoints/torch-hub/                            DINOv2 ViT-B/14（torch.hub，用时设 TORCH_HOME=checkpoints/torch-hub；方案 3.6 的估计来源之一）
 ```
 
-自己采集的数据放在 `dataset/` 下，目录名带后缀 `-self-collected`。2026-12-08 重新开始后，哪些还能用见 [docs/cn/Handoff.md](docs/cn/Handoff.md) 第 3 节。已用过的场景号：脚本示范 600000–603804，DAgger 从 610000 数起，生成的对位偏差图像从 630000 数起；新的采集换一段没用过的。采集可以断点续跑，已有的 episode 会跳过。
+自己采集的数据放在 `dataset/` 下，目录名带后缀 `-self-collected`。2026-12-08 重新开始后，哪些还能用见 [docs/cn/Handoff.md](docs/cn/Handoff.md) 第 3 节。已用过的场景号：脚本示范 600000–603804，DAgger 从 610000 数起，生成的对位偏差图像从 630000 数起，按格子顺序的脚本示范 640000–643713，自己的闭环记录（`dataset/self-rollouts-self-collected/`）650000–651236，生成带已知变量的图像预留 660000 起；新的采集换一段没用过的。采集可以断点续跑，已有的 episode 会跳过。
 
 按需下载（Hugging Face，公开，不需要 token）：
 
@@ -131,7 +135,7 @@ python -m assignment.training.planning.evaluate checkpoints/policy/df-smwm-c1-si
 
 # 有子目标的 baseline planner：加 --kind goal --goals dataset/goals/scripted-val300-every80/goals.npz，
 # configs 改为 '{"candidates":16,"generate":16,"execute":1,"tau":0.25}'
-# 带指令目标变化量输入的策略：加 --kind command
+# 带指令目标变化量输入的策略：加 --kind command；带子目标输入的策略（finetune_goal.py）：加 --kind subgoal
 ```
 
 最终评估用 `--scenes 300 --sample-seeds 0 2 3`。驱动脚本的写法参照 `outputs/train/bl-dagger-command-10k/run_step1.sh`：先 source 环境脚本，顺序执行，每一项结束往 `status.log` 写一行。
@@ -139,11 +143,15 @@ python -m assignment.training.planning.evaluate checkpoints/policy/df-smwm-c1-si
 **带事件记录的评估和失败分析**（循环和 seed 与官方脚本相同，另存每次抓取的事件、箱子真值、逐帧 latent 和视频）：
 
 ```bash
-PYTHONPATH=.:scripts/test python scripts/test/diagnose_failures.py --policy <权重> --config '{"generate":16,"execute":1,"noise":0}' --scenes 100 --workers 8 --out outputs/diagnosis/gcp/<名字>   # 带变化量的策略加 --variant command；100 个场景 8 个进程约 15 分钟
+PYTHONPATH=.:scripts/test python scripts/test/diagnose_failures.py --policy <权重> --config '{"generate":16,"execute":1,"noise":0}' --scenes 100 --workers 8 --out outputs/diagnosis/gcp/<名字>   # 带变化量的策略加 --variant command，带子目标的加 --variant subgoal；100 个场景 8 个进程约 15 分钟
 python scripts/test/attempt_outcomes.py --runs <目录> ...     # 每次抓取：放好、抬起后掉落、没抬起来
 python scripts/test/failure_modes.py --runs 名字=<目录> ...    # 逐级成功率、没放满的 episode 怎么结束
 PYTHONPATH=.:scripts/test python scripts/test/tower_departures.py --runs 名字=<目录> --out <json>   # 塔里的箱子怎么离开、稳定峰值
 python scripts/test/compare_runs.py --baseline <目录> --runs <目录> ...   # 同场景配对
+PYTHONPATH=.:scripts/test python scripts/test/stage_analysis.py <目录>        # 每级抓取、停手、离塔、短暂计数、手停住时的触发
+PYTHONPATH=.:scripts/test python scripts/test/failure_kinds.py <目录> ...    # 所有失败按种类分、松手时与塔顶的水平距离
+PYTHONPATH=.:scripts/test python scripts/test/grasp_geometry.py --full-grip --runs 名字=<目录>   # 没抬起来的原因（要有 proprio 的运行）
+python scripts/test/paired_eval.py <对照评估目录> <评估目录>                    # 官方评估的同场景配对差和标准误
 PYTHONPATH=.:scripts/test python scripts/test/attempt_by_box.py --rollouts <闭环记录> --out <json>   # 每次抓取按箱子的高度、宽度、颜色、抓取顺序、塔高分组
 ```
 
@@ -179,6 +187,7 @@ python -m assignment.training.data.collect_script --out <目录>/train --split t
 - **GCP 上单条 episode 的结果不能复现**（2026-12-08 实测）：同一设置、同样的场景和 seed 连跑两次，首次放置的控制步会差几步，峰值也会变，与进程数无关。同场景配对仍然成立，配对差的标准误已经包含这部分变化。
 - **GCP 上的 baseline**（2026-12-08，官方脚本，100 个场景，采样 seed 0，无规划，驱动 580.178.04）：平均峰值 1.24，结果在 `outputs/eval/gcp/n100/baseline/`；采样噪声 0 时 1.52，在 `outputs/eval/gcp/n100/baseline-noise0/`，是现在的对照。新方法直接与它们配对，不重跑。
 - **当前的出发点**（用户 2026-12-10 定）：T1，`outputs/train/ft-slot-10k/policy.pt`（只看图像），官方评估在 `outputs/eval/gcp/n100/ft-slot-10k-noise0/`，带事件记录的评估在 `outputs/diagnosis/gcp/ft-slot-10k/`。新模块从它继续训练，与它配对。T3（`outputs/train/t3-command-10k/`，带指令目标变化量，评估加 `--kind command`）平均峰值高 0.02、不显著，暂不保留，等用学生自己状态的数据训练时再加变化量。现在最好的系统是 T1 加只在手停住时一次执行 8 块（Experiment 6.3 节，平均峰值 2.43）：官方评估的 `--configs` 用 `'{"generate":16,"execute":1,"noise":0,"stuck_window":200,"stuck_radius":0.01,"stuck_execute":8}'`，结果在 `outputs/eval/gcp/n100/ft-slot-10k-stuck200-noise0/`；新方法与它配对。
+- **最好的系统 `best.pt`**（用户 2026-12-13 定）：`outputs/train/best.pt`，复制自 `outputs/train/student-align-10k/policy.pt`（T1 加对位偏差输入，再混入学生状态上脚本的腕部水平方向标签，Experiment 10.1 节）。它带对位偏差输入，官方评估要加 `--kind align`（每次决策用权重 info 里的估计器 `outputs/train/estimator-vit128/estimator.pt` 读当前帧）；带事件记录的评估用 `--variant align`。每次执行 1 块 2.39，结果在 `outputs/eval/gcp/n100/student-align-10k-noise0/`；加 C 2.60，在 `outputs/eval/gcp/n100/student-align-10k-stuck200-noise0/`。新方法与它配对。
 - **官方峰值不去抖**：掉落的箱子碰到塔 1 个控制步也计入 `max_placed`。T3 上，只算连续 5 步稳定在塔里的箱子，平均峰值从 1.92 降到 1.66（Experiment 5.5 节）。主指标仍用官方峰值；稳定峰值由 `tower_departures.py` 从带真值的诊断记录算出，只作分析。
 - **分级评估**：
 
@@ -188,7 +197,8 @@ python -m assignment.training.data.collect_script --out <目录>/train --split t
   | 最终 | 300 场景 × seed 0、2、3 | 约 0.05 |
 
 - **主指标**是 `max_placed`，即 episode 内目标区连通堆叠数的峰值。同时报告 ≥1 到 4 的比例和平均终值。
-- `docs/cn/Experiment.md` 的组织（用户 2026-12-10 定）：第 3 章"方向与方案"跟踪方向的状态，每个经用户批准的方案是 3.x 小节，方案原文不随结果改写，只在末尾的"进展"里加一行并链接到结果；下一步方案先报告给用户，批准后才写成新的 3.x。每个方案的实验是一章，其下每个实验一节。新的实验写成对应方案那一章里的一节，分目的、配置、结果、结论四小节：检验的假设直接用文字写出来，不用代号；配置只写相对对照改了什么；结果只放支撑结论的汇总表；结论只说差别是否显著（标准见 Experiment 1.3 节），不写配对差、标准误、p 值。同时更新第 2 节、第 3 章的方向表和对应方案的"进展"。
+- `docs/cn/Experiment.md` 的组织（用户 2026-12-10 定）：第 3 章"方向与方案"跟踪方向的状态，每个经用户批准的方案是 3.x 小节。方案正文始终是当前的完整计划：用户修订计划（改做法、参数、顺序、取舍规则）时，直接改写正文中对应的条目，不在旧计划后面打补丁，也不把修订写进"进展"（用户 2026-12-12 定）；正文不随结果改写，"进展"只记批准日期和结果，每条一行并链接到结果；下一步方案先报告给用户，批准后才写成新的 3.x。每个方案的实验是一章，其下每个实验一节。新的实验写成对应方案那一章里的一节，分目的、配置、结果、结论四小节：检验的假设直接用文字写出来，不用代号；配置只写相对对照改了什么；结果只放支撑结论的汇总表；结论只说差别是否显著（标准见 Experiment 1.3 节），不写配对差、标准误、p 值。同时更新第 2 节、第 3 章的方向表和对应方案的"进展"。
+- **每个配置的失败诊断写在它的 100 个场景评估结果后面**（用户 2026-12-12 定）：结果小节里先放官方评估的汇总表，接着是这个配置的带事件记录的诊断（每级抓取、失败种类、没抬起来的原因等），用四级标题分开，不另起一章。
 - 结果表的写法（用户 2026-11-23 定）：主结果表列出 ≥1、≥2、≥3、4、平均峰值和**平均终值**；比例一律写百分数或具体数字，不写"八成""一半""大多"；结果部分内容多时再分小节，用四级标题编号。文档里不留占位符，没出来的结果就不写那一行。
 - **文档按现在的理解写，不按时间写**（用户 2026-11-23 定）。后面的实验修正或推翻了前面的结论时，直接改前面那一章和第 2 节，不保留过时的说法。文档里不出现机器之间的差异、逐场景和单条 episode 的结果、命令、输出目录和核对过程；这些放在本文件或驱动脚本里。整体重来时，旧文档加日期后缀移到 `docs/cn/archive/`（如 `Experiment_20261208.md`），新文档只收仍然成立的内容（用户 2026-12-08 定）。
 

@@ -39,27 +39,7 @@ from pathlib import Path
 
 import numpy as np
 
-
-def attempts(episode, start=0):
-    """(step, box, outcome) of every grasp attempt at step >= start; outcome is 'placed', 'dropped',
-    'not_lifted' or 'none'."""
-    events = [e for e in episode['events'] if e['step'] <= episode['steps']]
-    out = []
-    for i, e in enumerate(events):
-        if e['event'] != 'grasp_attempt' or e['step'] < start:
-            continue
-        nxt = next((x for x in events[i+1:] if x['object'] == e['object']
-                    and x['event'] in ('lift', 'regrasp', 'grasp_failure', 'grasp_attempt')), None)
-        if nxt is None:
-            outcome = 'none'
-        elif nxt['event'] in ('lift', 'regrasp'):
-            end = next((x for x in events[events.index(nxt)+1:] if x['object'] == e['object']
-                        and x['event'] in ('placement', 'drop')), None)
-            outcome = 'none' if end is None else 'placed' if end['event'] == 'placement' else 'dropped'
-        else:
-            outcome = 'not_lifted'
-        out.append((e['step'], e['object'], outcome))
-    return out
+from assignment.training.data.outcomes import attempts
 
 
 def script_order(seed):

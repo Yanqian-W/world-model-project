@@ -120,7 +120,8 @@ def reset_height(env):
     return float(env.wrist_for_cube([env.config.cube_x, env.config.cube_y, .17])[2])
 
 
-def resume_script(env, seed, max_retries=3, max_object_retries=2, commit_radius=None, grasps=None):
+def resume_script(env, seed, max_retries=3, max_object_retries=2, commit_radius=None, grasps=None, order_rule=None,
+                  full_grip=False, lower_radius=None):
     """ScriptedStackPolicy (nominal plan with recovery) started from the current state of `env`.
 
     It is started the way its own recover() restarts it: boxes already in the stable structure are kept,
@@ -136,9 +137,16 @@ def resume_script(env, seed, max_retries=3, max_object_retries=2, commit_radius=
     next box of its plan. At or above the reset height it follows its plan as it does in its own
     demonstrations, where every episode starts with the hand over a box that is usually not the first of the
     plan. None: never.
+
+    lower_radius (m): a held box that is horizontally within this distance of the place it goes to (the top of the
+    tower, or the goal centre) and below the carrying height enters the lower phase instead of the lift phase, so
+    the controller continues a placement under way instead of first rising to its carrying height. None: never.
+
+    order_rule, full_grip: as ScriptedStackPolicy (the remaining boxes follow that order; grasps should then come
+    from box_grasps with the same full_grip).
     """
     script = ScriptedStackPolicy(env, 'nominal', seed, recovery=True, max_retries=max_retries,
-                                 max_object_retries=max_object_retries)
+                                 max_object_retries=max_object_retries, order_rule=order_rule, full_grip=full_grip)
     truth = env.privileged()
     stable = sorted(env.score()['object_indices'], key=lambda i: truth['object_bounds'][i, 1, 2])
     rest = sorted((i for i in range(len(script.order))
@@ -161,16 +169,22 @@ def resume_script(env, seed, max_retries=3, max_object_retries=2, commit_radius=
     if first is not None:
         script.select(env)
         if not script.done:
+            if held and lower_radius is not None:
+                position = truth['object_pose'][first, :3]
+                distance = float(np.linalg.norm(position[:2]-script.goal))
+                if distance < lower_radius and position[2] < script.clearance-.003:
+                    enter = dict(phase='lower', reason='lowering_at_takeover', distance_m=distance)
             script.transition(env, **enter)
     return script
 
 
-def box_grasps(env, seed):
+def box_grasps(env, seed, full_grip=False):
     """Per box index: (wrist offset of the grasp centre, open finger pose, closed finger pose) of the scripted
-    controller. The controller grasps box i with the wrist at (box position - offset)."""
+    controller (full_grip as in ScriptedStackPolicy). The controller grasps box i with the wrist at
+    (box position - offset)."""
     out = {}
     for box in range(len(env.config.objects)):
-        script = ScriptedStackPolicy(env, 'nominal', seed, recovery=True)
+        script = ScriptedStackPolicy(env, 'nominal', seed, recovery=True, full_grip=full_grip)
         script.order = [box]+[i for i in script.order if i != box]
         script.profiles.order = script.order.copy()
         script.select(env)
