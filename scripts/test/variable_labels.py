@@ -24,7 +24,11 @@ collect_dagger.over_other_box), as relabel_dagger.py does.
 reset (no noise, as the noise-free demonstrations), and at every --every-th frame a freshly started expert
 (resume_script, as above) gives its block, which is compared with the block the running expert then executes.
 Written to --out/check.json: per phase of the running expert, frames, frames where the blocks differ (any action
-by more than 1e-6), mean absolute difference, and how often the fresh expert starts in another phase.
+by more than 1e-6), mean absolute difference, and how often the fresh expert starts in another phase. by_group adds,
+per phase of the running expert (by_phase) and per kind of state as finetune_student.py names the student's states
+(by_kind, and by_kind_phase per kind and phase of the running expert: the fresh expert's phase, with 'clear' split into 'rise' and 'high' and 'descend' into 'descend' and
+'descend_high' by whether the wrist is low, i.e. below its reset height less 3 mm), the mean absolute difference and
+the frames that differ for the wrist's horizontal actions, its height and the fingers separately.
 
   PYTHONPATH=. python scripts/test/variable_labels.py --rollouts dataset/self-rollouts-self-collected/t1-stuck \\
       --out dataset/variable-labels-self-collected/t1-stuck --every 18 --workers 8
@@ -42,6 +46,8 @@ import numpy as np
 
 SCRIPT = dict(order_rule='slot', full_grip=True)
 TOL = 1e-6
+GROUPS = dict(wrist_xy=[0, 1], wrist_z=[2], fingers=list(range(3, 25)))
+LOW_MARGIN_M = .003        # as finetune_student.py
 
 
 def scene(seed):
@@ -125,7 +131,7 @@ def check_episode(job):
     seed, every, radius, lower = job
     from assignment.training.data.cache import STRIDE
     from assignment.training.data.collect_dagger import restore, snapshot
-    from assignment.training.data.scripted import ScriptedStackPolicy
+    from assignment.training.data.scripted import ScriptedStackPolicy, reset_height
     env, grasps = scene(seed)
     sim = env.env
     script = ScriptedStackPolicy(sim, 'nominal', seed, recovery=True, **SCRIPT)
@@ -133,21 +139,25 @@ def check_episode(job):
     for step in range(1795):
         if step % (STRIDE*every) == 0:
             phase = script.phase
+            low = bool(sim.data.qpos[sim.qids[2]] < reset_height(sim)-LOW_MARGIN_M)
             saved = snapshot(sim)
             reason, fresh = fresh_block(sim, seed, grasps, radius, lower)
             restore(sim, saved['state'], saved['targets'], step, rows)
-            pending = (phase, reason, fresh, [])
+            pending = (phase, low, reason, fresh, [])
         action, _ = script.action(sim, sim.elapsed_steps)
         if action is None:
             break
         if pending is not None:
-            pending[3].append(np.asarray(action, np.float32))
-            if len(pending[3]) == STRIDE:
-                phase, reason, fresh, running = pending
-                diff = None if fresh is None else float(np.abs(fresh['label']-np.asarray(running)).max())
-                out.append(dict(phase=phase, reason=reason, fresh_phase=None if fresh is None else fresh['phase'],
-                                diff=diff, mean_abs=None if fresh is None else
-                                float(np.abs(fresh['label']-np.asarray(running)).mean())))
+            pending[4].append(np.asarray(action, np.float32))
+            if len(pending[4]) == STRIDE:
+                phase, low, reason, fresh, running = pending
+                gap = None if fresh is None else np.abs(fresh['label']-np.asarray(running))
+                out.append(dict(phase=phase, low=low, reason=reason,
+                                fresh_phase=None if fresh is None else fresh['phase'],
+                                diff=None if gap is None else float(gap.max()),
+                                mean_abs=None if gap is None else float(gap.mean()),
+                                groups=None if gap is None else {g: (float(gap[:, c].mean()), float(gap[:, c].max()))
+                                                                 for g, c in GROUPS.items()}))
                 pending = None
         _, _, terminated, truncated, _ = env.step(action)
         rows.append(dict(sim.history[-1]))
@@ -192,8 +202,26 @@ def main():
                                 differ=sum(r['diff'] > TOL for r in lab),
                                 mean_abs=float(np.mean([r['mean_abs'] for r in lab])) if lab else None,
                                 other_phase=dict(Counter(r['fresh_phase'] for r in lab if r['fresh_phase'] != phase)))
+        def by_group(sub):
+            return {g: dict(mean_abs=float(np.mean([r['groups'][g][0] for r in sub])),
+                            differ=sum(r['groups'][g][1] > TOL for r in sub)) for g in GROUPS}
+
+        def kind(r):
+            split = dict(clear=('rise', 'high'), descend=('descend', 'descend_high'))
+            return split[r['fresh_phase']][0 if r['low'] else 1] if r['fresh_phase'] in split else r['fresh_phase']
+
+        lab = [r for r in rows if r['diff'] is not None]
+        groups = dict(by_phase={ph: dict(frames=len(sub), **by_group(sub)) for ph in sorted({r['phase'] for r in lab})
+                                for sub in [[r for r in lab if r['phase'] == ph]]},
+                      by_kind={k: dict(frames=len(sub), running_phase=dict(Counter(r['phase'] for r in sub)),
+                                       **by_group(sub)) for k in sorted({kind(r) for r in lab})
+                               for sub in [[r for r in lab if kind(r) == k]]},
+                      by_kind_phase={f'{k}/{ph}': dict(frames=len(sub), **by_group(sub))
+                                     for k, ph in sorted({(kind(r), r['phase']) for r in lab})
+                                     for sub in [[r for r in lab if kind(r) == k and r['phase'] == ph]]})
         report = dict(scenes=len(seeds), seeds=[seeds[0], seeds[-1]], every=args.every,
-                      commit_radius=args.commit_radius, lower_radius=args.lower_radius, script=SCRIPT, by_phase=table)
+                      commit_radius=args.commit_radius, lower_radius=args.lower_radius, script=SCRIPT, by_phase=table,
+                      by_group=groups)
         (args.out/'check.json').write_text(json.dumps(report, indent=1))
         print(json.dumps(report, indent=1))
         return

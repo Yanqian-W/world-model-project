@@ -103,6 +103,12 @@ class LatentPolicyAgent:
         class). Subclasses that condition the policy on something the agent computes from the frames override it."""
         return None
 
+    def _choose(self, ctx, extra):
+        """The (generate, action_dim) normalized chunk to execute from: one sample of the policy. Subclasses that
+        pick among several candidates override it."""
+        return self.policy.sample(ctx, self.generate, self.n_steps, self.lag, self.generator,
+                                  proprio=None if extra is None else extra[None], noise=self.noise, start=self.start)[0]
+
     @torch.no_grad()
     def step(self, frame):
         if self.stuck_memory is not None and self.pending is not None:
@@ -120,9 +126,7 @@ class LatentPolicyAgent:
                 self.stuck_steps.append(STRIDE*self.last_stuck)
             ctx = [self.history[0]]*(self.policy.cfg.context-len(self.history))+self.history
             extra = self._extra(self.history[-1])
-            blocks = self.policy.sample(torch.stack(ctx)[None], self.generate, self.n_steps, self.lag,
-                                        self.generator, proprio=None if extra is None else extra[None],
-                                        noise=self.noise, start=self.start)[0, :execute].cpu().numpy()
+            blocks = self._choose(torch.stack(ctx)[None], extra)[:execute].cpu().numpy()
             raw = np.clip(blocks*self.a_std+self.a_mean, -1, 1).reshape(-1, STRIDE, RAW_ACTION_DIM)
             self.queue = list(raw)
         block = self.queue.pop(0)

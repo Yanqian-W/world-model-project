@@ -188,7 +188,7 @@ def main():
                    help='Agent kwargs as JSON; without "candidates" the one-sample LatentPolicyAgent is used')
     p.add_argument('--variant', choices=('baseline', 'switch', 'sim', 'reloc', 'takeover', 'takeover_planner',
                                          'takeover_script', 'proprio', 'align_oracle', 'command', 'subgoal',
-                                         'align', 'align_truth'),
+                                         'align', 'align_truth', 'servo', 'servo_truth', 'wmselect', 'wmbranch'),
                    default='baseline',
                    help='Planner variant from diagnosis_agents.py; its extra arguments go into --config '
                         '(switch: "switch_steps": {"<scene seed>": <control step>}; sim: "sim_workers": N; '
@@ -196,7 +196,11 @@ def main():
                         '"gate": steps or null; '
                         'takeover / takeover_planner / takeover_script: "stall": steps or "takeover_step": step; '
                         'takeover_script also "max_retries", "max_object_retries"; '
-                        'align_oracle: "radius": m, "error_m": m)')
+                        'align_oracle: "radius": m, "error_m": m; '
+                        'servo / servo_truth: ServoAlignAgent kwargs, correction from the estimate / the truth; '
+                        'wmselect: WMSelectAgent kwargs, "heads" the heads.pt of wm_readout.py; '
+                        'wmbranch: wmselect plus "branch_every", "sim_workers": the candidates also run in the '
+                        'simulator, their true outcomes recorded)')
     p.add_argument('--scenes', type=int, default=15, help='Number of episodes: the first N validation scenes of the goals file')
     p.add_argument('--seeds', type=int, nargs='+', default=None, help='Run these scene seeds instead of the first --scenes')
     p.add_argument('--sample-seed', type=int, default=0)

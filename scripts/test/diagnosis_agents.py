@@ -41,6 +41,8 @@ from assignment.training.planning.agent import GoalPlanningAgent, LatentPolicyAg
 from assignment.training.planning.align_agent import AlignPolicyAgent
 from assignment.training.planning.command_agent import CommandPolicyAgent
 from assignment.training.planning.proprio_agent import ProprioPolicyAgent
+from assignment.training.planning.servo_agent import ServoAlignAgent
+from assignment.training.planning.wm_select_agent import WMSelectAgent
 from assignment.training.planning.relocalize import RelocalizingPlanningAgent
 from assignment.training.planning.subgoal_agent import SubgoalPolicyAgent
 
@@ -387,8 +389,108 @@ class AlignTruthAgent(AlignRecordAgent):
     use_truth = True
 
 
+class ServoRecordAgent(ServoAlignAgent):
+    """ServoAlignAgent (plan A) that also records, at every decision, the true state_variables (from_env with
+    nearest_box, the estimator's definition) read from the simulator. use_truth=False: the correction uses the
+    estimate (what runs at test time); True: it uses the truth (upper bound of the correction, A0). The policy's
+    alignment input is the estimate in both. end() adds servo_truth (decisions, 7) and align_truth (decisions, 3).
+    Diagnostic only."""
+
+    use_truth = False
+
+    def begin(self, env, scene_seed):
+        from assignment.training.data.scripted import box_grasps
+        self.env, self.grasps = env, box_grasps(env.env, scene_seed, full_grip=True)
+
+    def reset(self, seed=None):
+        super().reset(seed)
+        self.truths = []
+
+    def end(self):
+        from assignment.training.training.finetune_align import ALIGN
+        truth = np.asarray(self.truths, np.float32).reshape(-1, 7)
+        return dict(super().end(), servo_truth=truth, align_truth=truth[:, ALIGN])
+
+    def _servo_variables(self, estimate):
+        from assignment.training.data.state_variables import from_env, nearest_box
+        sim = self.env.env
+        truth = from_env(sim, nearest_box(sim, self.grasps), self.grasps)
+        self.truths.append(truth)
+        return truth if self.use_truth else estimate
+
+
+class ServoTruthAgent(ServoRecordAgent):
+    """Upper bound of plan A: the correction uses the true offsets; the policy still gets the estimate."""
+
+    use_truth = True
+
+
+class WMSelectRecordAgent(ServoRecordAgent, WMSelectAgent):
+    """WMSelectAgent (world-model candidate selection, Experiment 3.9) with ServoRecordAgent's record of the true
+    state_variables at every decision; the corrections and the phases use the estimate. end() also has the selection
+    record of WMSelectAgent (select_phase, select_choice, select_first, select_best). Diagnostic only."""
+
+
+class WMBranchRecordAgent(WMSelectRecordAgent):
+    """WMSelectRecordAgent that also executes, at every branch_every-th decision the world model scores, each
+    candidate's imagined blocks (with the correction if correct_imagined) in copies of the simulator restored to
+    this decision's state (sim_branch.py, sim_workers processes), and records the true outcome after them beside
+    the heads' scores of the imagined latents. end() adds per branched decision (candidate arrays padded to 16
+    with NaN: the number of candidates differs between offset and sampled decisions): br_phase, br_held (a box
+    outside the tower lifted at the last step, 0/1), br_count (official count at the last step), br_count_start,
+    br_held_score and br_count_score (the heads of the phase's scorer that exist, NaN otherwise), br_choice
+    (the candidate executed), br_offsets (1: the candidates were offsets); none of these when no decision was scored. Diagnostic only: the truth is never used
+    to choose."""
+
+    def __init__(self, *args, branch_every=2, sim_workers=4, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.branch_every, self.sim_workers, self.pool = branch_every, sim_workers, None
+
+    def begin(self, env, scene_seed):
+        super().begin(env, scene_seed)
+        self.pool = mp.get_context('spawn').Pool(self.sim_workers, sim_branch.init, (scene_seed, env.task.horizon))
+
+    def reset(self, seed=None):
+        super().reset(seed)
+        self.branches, self.n_scored = [], 0
+
+    def end(self):
+        self.pool.terminate()
+        self.pool = None
+        out = super().end()
+        keys = ('phase', 'held', 'count', 'count_start', 'held_score', 'count_score', 'choice', 'offsets')
+        if self.branches:
+            out.update({f'br_{k}': np.stack([b[k] for b in self.branches]) for k in keys})
+        return out
+
+    def _choose(self, ctx, extra):
+        self.scored = None
+        chunk = super()._choose(ctx, extra)
+        if self.scored is None:
+            return chunk
+        self.n_scored += 1
+        if (self.n_scored-1) % self.branch_every:
+            return chunk
+        phase, acts, pred, offsets = self.scored
+        raw = np.clip(acts.float().cpu().numpy()*self.a_std+self.a_mean, -1, 1).reshape(len(acts), -1, RAW_ACTION_DIM)
+        snap = sim_branch.snapshot(self.env.env)
+        res = self.pool.map(sim_branch.branch, [(snap, r) for r in raw], 1)
+        heads = {h['name']: h for h in self.scorer[phase]}
+        score = {n: (self._score(heads[n], pred).float().cpu().numpy() if n in heads else np.full(len(acts), np.nan, np.float32))
+                 for n in ('held', 'count')}
+        pad = lambda x: np.concatenate([np.asarray(x, np.float32), np.full(16-len(x), np.nan, np.float32)])
+        self.branches.append(dict(phase=np.int8(phase), held=pad([r['lifted'][-1] for r in res]),
+                                  count=pad([r['count'][-1] for r in res]),
+                                  count_start=np.int8(res[0]['count_start']), held_score=pad(score['held']),
+                                  count_score=pad(score['count']), choice=np.int8(self.choices[-1][1]),
+                                  offsets=np.int8(offsets)))
+        return chunk
+
+
 VARIANTS = dict(switch=SwitchAgent, sim=SimSelectionAgent, reloc=RelocalizingPlanningAgent,
                 takeover=TeacherTakeoverAgent, takeover_planner=PlannerTakeoverAgent,
                 takeover_script=ScriptTakeoverAgent, proprio=ProprioPolicyAgent, align_oracle=AlignOracleAgent,
                 command=CommandPolicyAgent, subgoal=SubgoalPolicyAgent,
-                align=AlignRecordAgent, align_truth=AlignTruthAgent)
+                align=AlignRecordAgent, align_truth=AlignTruthAgent,
+                servo=ServoRecordAgent, servo_truth=ServoTruthAgent, wmselect=WMSelectRecordAgent,
+                wmbranch=WMBranchRecordAgent)

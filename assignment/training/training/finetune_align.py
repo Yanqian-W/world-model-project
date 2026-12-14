@@ -92,10 +92,10 @@ class AlignData:
         self.noise_gen = torch.Generator(data.device).manual_seed(seed)
 
     def sample(self, generator, batch):
-        z, actions, mask, v = self.data.sample(generator, batch)
+        z, actions, mask, v, *rest = self.data.sample(generator, batch)
         if self.noise is not None:
             v = self.noise(v, self.noise_gen)
-        return z, actions, mask, align_features(v)
+        return z, actions, mask, align_features(v), *rest
 
 
 def use_variables(data, root):

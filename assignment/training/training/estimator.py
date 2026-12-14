@@ -19,6 +19,10 @@ noise model (noise_model) is fitted on --full, validation episodes rendered at e
 384 px sources keep at most --max-frames training frames in memory, the same number from every episode; the
 validation episodes are read one at a time.
 
+--init continues from an estimator.pt of the same source. --new-train adds frames of other rollouts (rendered the
+same way, from rollouts in --rollouts) and every batch draws --new-fraction of its frames from them, the rest from
+--train; the selection frames (seed % 25 == 1) of both are used to pick the weights.
+
 Report (report.json) on the validation frames: the error (mm; align and place_xy the length of the 2-D error,
 place_z the absolute error) on the frames where the variable is valid, median and 90th percentile, by the true
 offset's length (BINS_MM) and at the frames up to 3 before every grasp attempt, placement and drop of the rollout
@@ -229,9 +233,10 @@ def batches(data, idx, size, device, keys):
         yield {k: data[k][j].to(device, non_blocking=True) for k in keys}
 
 
-def fit(model, params, data, keys, train_idx, select_idx, forward, steps, batch, lr, seed, device, every=1000):
-    """AdamW with one-cycle on the `keys` of data; keeps the weights with the lowest loss on select_idx and returns
-    that loss."""
+def fit(model, params, data, keys, train_idx, select_idx, forward, steps, batch, lr, seed, device, every=1000,
+        train_p=None):
+    """AdamW with one-cycle on the `keys` of data (frames drawn with probabilities train_p, None: uniform); keeps
+    the weights with the lowest loss on select_idx and returns that loss."""
     torch.manual_seed(seed)
     opt = torch.optim.AdamW(params, lr=lr, weight_decay=.05)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=steps, pct_start=.05)
@@ -239,7 +244,7 @@ def fit(model, params, data, keys, train_idx, select_idx, forward, steps, batch,
     best, state = np.inf, None
     for step in range(1, steps+1):
         model.train()
-        j = torch.from_numpy(rng.choice(train_idx, batch))
+        j = torch.from_numpy(rng.choice(train_idx, batch, p=train_p))
         b = {k: data[k][j].to(device, non_blocking=True) for k in keys}
         with torch.autocast('cuda', torch.bfloat16):
             loss = forward(b, True)
@@ -397,6 +402,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--source', choices=('cnn128', 'vit128', 'cnn384', 'crop'), required=True)
     p.add_argument('--train', type=Path, nargs='+', required=True)
+    p.add_argument('--new-train', type=Path, nargs='+', help='Frames of new rollouts, drawn --new-fraction of every batch')
+    p.add_argument('--new-fraction', type=float, default=.5)
+    p.add_argument('--init', type=Path, help='estimator.pt of the same source to continue from')
     p.add_argument('--val', type=Path, nargs='+', required=True)
     p.add_argument('--rollouts', type=Path, nargs='+', required=True, help='collect_rollouts.py outputs (events)')
     p.add_argument('--full', type=Path, nargs='+', help='Validation episodes rendered at every frame (noise model)')
@@ -418,13 +426,28 @@ def main():
                   rendering_latent_difference=check_rendering(val_files, args.world_model, device))
     print(json.dumps(dict(rendering_latent_difference=report['rendering_latent_difference'])), flush=True)
     hi = args.source in ('cnn384', 'crop')
-    data = load_frames(episode_files(args.train), hi, args.max_frames, args.seed)
+    old_files = episode_files(args.train)
+    new_files = episode_files(args.new_train) if args.new_train else []
+    data = load_frames(old_files+new_files, hi, args.max_frames, args.seed)
     seeds = data['seed'].numpy()
+    new = np.isin(seeds, [int(f.stem) for f in new_files])
+    if new_files and np.isin([int(f.stem) for f in old_files], [int(f.stem) for f in new_files]).any():
+        raise ValueError('--train and --new-train share scene seeds')
     select = seeds % SELECT_MOD == SELECT
     train_idx, select_idx = np.flatnonzero(~select), np.flatnonzero(select)
-    report.update(train_frames=len(train_idx), select_frames=len(select_idx))
-    print(json.dumps(dict(train_frames=len(train_idx), select_frames=len(select_idx))), flush=True)
+    train_p = None
+    if new_files:
+        is_new = new[train_idx]
+        train_p = np.where(is_new, args.new_fraction/is_new.sum(), (1-args.new_fraction)/(~is_new).sum())
+    report.update(train_frames=len(train_idx), select_frames=len(select_idx), new_train_frames=int(new[train_idx].sum()))
+    print(json.dumps(dict(train_frames=len(train_idx), select_frames=len(select_idx),
+                          new_train_frames=int(new[train_idx].sum()))), flush=True)
     model = Estimator(args.source, args.world_model).to(device)
+    if args.init:
+        ckpt = torch.load(args.init, map_location='cpu', weights_only=False)
+        if ckpt['source'] != args.source:
+            raise ValueError(f'{args.init} is a {ckpt["source"]} estimator, not {args.source}')
+        model.load_state_dict(ckpt['model'])
     v = lambda b: b['variables'].float()
 
     if args.source == 'crop':
@@ -453,7 +476,7 @@ def main():
             return loss_of(model(b['image'], b.get('image_hi')), v(b))
         params, keys = model.parameters(), ['image', 'image_hi', 'variables'] if hi else ['image', 'variables']
     report['select_loss'] = fit(model, params, data, keys, train_idx, select_idx, estimate, args.steps, args.batch, args.lr,
-                                args.seed, device)
+                                args.seed, device, train_p=train_p)
     del data
     model.eval()
     torch.save(dict(source=args.source, world_model=str(args.world_model), model=model.state_dict()),

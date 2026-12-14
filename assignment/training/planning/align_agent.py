@@ -15,12 +15,14 @@ class AlignPolicyAgent(LatentPolicyAgent):
     episode's decisions (align_estimate: x, y in metres and the valid bit).
     """
 
-    def __init__(self, policy_path, device='cuda', **kwargs):
+    def __init__(self, policy_path, device='cuda', estimator=None, **kwargs):
+        """estimator: path of an estimator.pt to use instead of the one in the policy's info."""
         super().__init__(policy_path, device, **kwargs)
         if self.info.get('extra_input') != 'align':
             raise ValueError('this policy has no alignment input; it was not trained with finetune_align.py')
         from assignment.training.training.estimator import load
-        self.estimator = load(self.info['estimator'], device)
+        self.estimator_path = self.info['estimator'] if estimator is None else estimator
+        self.estimator = load(self.estimator_path, device)
         self.frame = None
 
     def reset(self, seed=None):

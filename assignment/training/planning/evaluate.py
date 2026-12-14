@@ -4,10 +4,17 @@ Every STRIDE=5 control steps, the front and side wrist cameras are rendered at 1
 with EGL, tiled horizontally into a (128, 256, 3) frame, and passed to the agent, which
 returns the next 5 raw actions. Each --configs entry is a JSON object of agent keyword
 arguments; every (checkpoint, config, sample_seed) tuple writes its own JSON report.
+
+--record (off by default; it changes neither the episodes nor the report) also saves every episode for offline
+analysis, as scripts/test/diagnose_failures.py does: <out-dir>/record/<report name>/episodes/<scene seed>.npz with the
+simulator's object rows of every control step (truth_*, row 0 the reset), proprio, the executed actions, the placed
+count after every step and the agent's end() arrays, and <scene seed>.json with the episode's result, goal zone and events
+(signals.events). The agent reads none of it.
 """
 import argparse
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
+import hashlib
 import json
 import multiprocessing as mp
 import os
@@ -80,6 +87,21 @@ def make_agent(kind, checkpoint, world_model, config):
         elif kind == 'align':
             from assignment.training.planning.align_agent import AlignPolicyAgent
             _worker[key] = AlignPolicyAgent(checkpoint, 'cuda', **kwargs)
+        elif kind == 'servo':
+            from assignment.training.planning.servo_agent import ServoAlignAgent
+            _worker[key] = ServoAlignAgent(checkpoint, 'cuda', **kwargs)
+        elif kind == 'safety':
+            from assignment.training.planning.safety_agent import SafetyAgent
+            _worker[key] = SafetyAgent(checkpoint, 'cuda', **kwargs)
+        elif kind == 'safety_loss':
+            from assignment.training.planning.safety_agent import LossSafetyAgent
+            _worker[key] = LossSafetyAgent(checkpoint, 'cuda', **kwargs)
+        elif kind == 'release_timing':
+            from assignment.training.planning.safety_agent import ReleaseTimingAgent
+            _worker[key] = ReleaseTimingAgent(checkpoint, 'cuda', **kwargs)
+        elif kind == 'wmselect':
+            from assignment.training.planning.wm_select_agent import WMSelectAgent
+            _worker[key] = WMSelectAgent(checkpoint, 'cuda', **kwargs)
         else:
             raise ValueError(kind)
     return _worker[key]
@@ -99,7 +121,7 @@ def scene_goal_frames(path, seed):
 
 
 def run_episode(job):
-    kind, checkpoint, world_model, config, seed, task_kwargs, resolution, video, goals, sample_seed = job
+    kind, checkpoint, world_model, config, seed, task_kwargs, resolution, video, goals, sample_seed, record = job
     from assignment.training.data.cache import STRIDE
     from assignment.training.data.signals import row_hand_parts, row_lifted
     from assignment.training.data.task import StackTaskEnv, TaskConfig
@@ -119,6 +141,9 @@ def run_episode(job):
     touched = lifted = 0
     stage_steps = []
     frames, start, agent_s = [], time.time(), 0.
+    if record:
+        keys = [k for k in env.env.history[-1] if k.startswith('object_')]
+        rows, proprio, placed, actions = [{k: env.env.history[-1][k] for k in keys}], [env.env.proprio()], [], []
     for step in range(task.horizon):
         if step % STRIDE == 0:
             frame = np.concatenate(list(env.env.render()), axis=1)
@@ -133,6 +158,11 @@ def run_episode(job):
             stage_steps.append(step+1)
         ground += info['ground']
         row = env.env.history[-1]
+        if record:
+            actions.append(block[step % STRIDE])
+            rows.append({k: row[k] for k in keys})
+            proprio.append(env.env.proprio())
+            placed.append(info['placed'])
         touched += bool((row_hand_parts(row)[0] >= 2).any())
         lifted += bool((row_lifted(row) & ~env.members).any())
         if info['placed'] > max_placed and first_placement is None:
@@ -141,20 +171,40 @@ def run_episode(job):
         if terminated or truncated:
             success = bool(info['success'])
             break
+    goal_xy, half = env.goal, env.half
     env.close()
     if video:
         from assignment.training.data.recording import write_video
         Path(video).parent.mkdir(parents=True, exist_ok=True)
         write_video(Path(video), [f[None] for f in frames], STRIDE)
     goal_info = dict(goal_index=agent.index, goals=len(goal_frames)) if kind == 'goal' else {}
-    return dict(scene_seed=seed, success=success, steps=step+1, max_placed=int(max_placed), **goal_info,
+    result = dict(scene_seed=seed, success=success, steps=step+1, max_placed=int(max_placed), **goal_info,
                 final_count=int(info.get('count', 0)), first_placement_step=first_placement, ground_falls=int(ground),
                 grasp_steps=int(touched), lifted_steps=int(lifted), stage_steps=stage_steps, agent_s=round(agent_s, 1),
                 seconds=round(time.time()-start, 1))
+    if record:
+        from assignment.training.data.signals import events
+        truth = {k: np.stack([r[k] for r in rows]) for k in keys}
+        found = events(truth, goal_xy, half)
+        out = Path(record)/'episodes'
+        out.mkdir(parents=True, exist_ok=True)
+        end = agent.end() if hasattr(agent, 'end') else {}
+        np.savez_compressed(out/f'{seed}.npz', proprio=np.stack(proprio), placed=np.asarray(placed, np.int8),
+                            actions=np.asarray(actions, np.float32), **end,
+                            **{f'truth_{k}': v for k, v in truth.items()})
+        (out/f'{seed}.json').write_text(json.dumps(dict(
+            result, sample_seed=sample_seed, goal_xy=[float(v) for v in goal_xy], goal_half_width=float(half),
+            events=[{k: (int(v) if k != 'event' and not isinstance(v, bool) else v) for k, v in e.items()} for e in found])))
+    return result
 
 
 def tag(config):
-    return '_'.join(f'{k}{v}' for k, v in sorted(config.items())) or 'default'
+    # Path values (e.g. an estimator) keep their last two parts, with '-' for '/', so the tag stays one file name.
+    # A tag longer than 150 characters (the file name would pass the 255-byte limit) becomes a hash of the config;
+    # the report keeps the config itself.
+    value = lambda v: '-'.join(Path(v).parts[-2:]) if isinstance(v, str) and '/' in v else v
+    out = '_'.join(f'{k}{value(v)}' for k, v in sorted(config.items())) or 'default'
+    return out if len(out) <= 150 else 'config-'+hashlib.sha1(json.dumps(config, sort_keys=True).encode()).hexdigest()[:12]
 
 
 def main():
@@ -162,10 +212,14 @@ def main():
     p.add_argument('checkpoints', nargs='+', type=Path)
     p.add_argument('--world-model', type=Path, default=None,
                    help="Optional world-model checkpoint path (overrides info['encoder'] in the policy checkpoint)")
-    p.add_argument('--kind', choices=('df', 'goal', 'command', 'subgoal', 'align'), default='df',
+    p.add_argument('--kind', choices=('df', 'goal', 'command', 'subgoal', 'align', 'servo', 'wmselect', 'safety', 'safety_loss', 'release_timing'), default='df',
                    help='df: one-sample policy; goal: planner with subgoals; command: one-sample policy that also '
                         'reads its memory of its own commands (finetune_dagger.py --command); subgoal: one-sample '
-                        'policy conditioned on subgoals it generates from the first frame (finetune_goal.py)')
+                        'policy conditioned on subgoals it generates from the first frame (finetune_goal.py); '
+                        'align: one-sample policy with the estimated alignment offset (finetune_align.py); servo: '
+                        'align plus the horizontal wrist correction from the estimated offsets (servo_agent.py); '
+                        'wmselect: servo plus world-model candidate selection in the grasp and place phases '
+                        '(wm_select_agent.py); safety: servo plus the world-model safety check (safety_agent.py); safety_loss: the same with the tower-loss head, near the tower only; release_timing: when to let go on the tower, by the world model (safety_agent.py)')
     p.add_argument('--goals', type=Path, default=None, help='goals.npz from assignment.training.planning.goals (--kind goal)')
     p.add_argument('--configs', nargs='+', default=['{}'], help='JSON agent kwargs, e.g. {"generate": 16, "execute": 1}')
     p.add_argument('--split', default='val')
@@ -182,6 +236,7 @@ def main():
                    help='Comma-separated physical GPU ids; each worker sets CUDA_VISIBLE_DEVICES to one of them')
     p.add_argument('--workers', type=int, default=8)
     p.add_argument('--out-dir', type=Path, default=None, help='Defaults to <checkpoint dir>/eval')
+    p.add_argument('--record', action='store_true', help='Also save every episode for offline analysis (module docstring)')
     args = p.parse_args()
     if args.kind == 'goal' and args.goals is None:
         p.error('--kind goal requires --goals')
@@ -212,7 +267,8 @@ def main():
                     t0 = time.time()
                     jobs = [(args.kind, str(checkpoint), wm, config, s, task, args.resolution,
                              str(out_dir/'videos'/f'{name}.s{s}.mp4') if i < args.videos else None,
-                             args.goals and str(args.goals), sample_seed)
+                             args.goals and str(args.goals), sample_seed,
+                             str(out_dir/'record'/name) if args.record else None)
                             for i, s in enumerate(seeds)]
                     results = list(pool.map(run_episode, jobs))
                     summary = summarize(results, args.target_count)

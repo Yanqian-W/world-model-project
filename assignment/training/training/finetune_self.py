@@ -1,6 +1,12 @@
 """Fine-tune an image-only diffusion-forcing policy on scripted demonstrations mixed with segments of its own
 successful rollouts (Experiment 3.4; single GPU).
 
+--init may also be a policy with the alignment-offset input (finetune_align.py, extra_input 'align'; then --variables
+and --val-variables are needed). Its input is kept: the demonstrations get the true offsets of demo_variables.py
+with the errors of the init's estimator (finetune_align.AlignNoise, as finetune_align.py), and every segment frame
+gets the estimate the agent's policy saw at that frame (the rollout's align_estimate), so its label (the executed
+actions, corrections of the servo agent included) goes with the input that produced it.
+
   --data DIR --val-data DIR   scripted demonstrations, as finetune_policy.py (clean labels, --min-placed)
   --self DIR [DIR ...]        rollouts of assignment.training.data.collect_rollouts, each with the segments chosen by
                               assignment.training.data.self_segments in DIR/segments.json (--segments names the file)
@@ -35,10 +41,24 @@ import numpy as np
 import torch
 
 from assignment.training.data.cache import STRIDE
+from assignment.training.training.finetune_align import AlignData, AlignNoise, align_features, use_variables
 from assignment.training.training.finetune_dagger import Mixture
 from assignment.training.training.finetune_policy import EpisodeData, evaluate
 from assignment.training.training.jepa import amp_dtype, autocast
 from assignment.training.training.policy import DFPolicy, PolicyConfig, save_policy
+
+
+def frame_estimates(estimates, stuck_steps, frames, stuck_execute, name):
+    """The estimate of every frame: the agent estimates at its decisions only, and after a stuck decision (stuck_steps)
+    it executes stuck_execute blocks without deciding; those frames get the estimate of the decision that planned
+    them (the input their executed blocks came from)."""
+    fresh = np.ones(frames, bool)
+    for t in stuck_steps:
+        j = t//STRIDE
+        fresh[j+1:j+stuck_execute] = False
+    if fresh.sum() != len(estimates):
+        raise ValueError(f'{name}: {len(estimates)} estimates for {fresh.sum()} decisions of {frames} frames')
+    return estimates[np.cumsum(fresh)-1]
 
 
 class SegmentData:
@@ -47,23 +67,31 @@ class SegmentData:
     every level). The frames of each segment are stored contiguously, so the target blocks of a frame are the
     following rows up to the segment's end (limit)."""
 
-    def __init__(self, roots, segments_name, info, horizon, device, proprio_stats, level_weight):
+    def __init__(self, roots, segments_name, info, horizon, device, proprio_stats, level_weight, align=False):
         z, actions, proprio, limit, levels, offset, count = [], [], [], [], [], 0, 0
+        self.align = align
         for root in roots:
             report = json.loads((Path(root)/segments_name).read_text())
+            run = json.loads(json.loads((Path(root)/'run.json').read_text())['config'])
+            # Without the stuck rule there are no stuck steps, and every frame is a decision.
+            stuck_execute = run['stuck_execute'] if 'stuck_execute' in run else 1
             by_seed = {}
             for s in report['segments']:
                 by_seed.setdefault(s['seed'], []).append(s)
             for seed, segs in sorted(by_seed.items()):
                 with np.load(Path(root)/'episodes'/f'{seed}.npz') as d:
-                    lat, act, prop = d['latents'], d['actions'], d['proprio']
+                    lat, act = d['latents'], d['actions']
+                    prop = d['proprio']
+                    if align:
+                        prop = frame_estimates(d['align_estimate'], d['stuck_steps'] if 'stuck_steps' in d.files
+                                               else np.zeros(0, int), len(lat), stuck_execute, f'{root} {seed}')
                 for s in segs:
                     f = np.asarray(s['frames'])
                     if not len(f):
                         continue
                     z.append(lat[f])
                     actions.append(np.stack([act[i*STRIDE:(i+1)*STRIDE].reshape(-1) for i in f]))
-                    proprio.append(prop[f*STRIDE])
+                    proprio.append(prop[f] if align else prop[f*STRIDE])
                     offset += len(f)
                     limit.append(np.full(len(f), offset))
                     levels.append(np.full(len(f), s['k']))
@@ -76,8 +104,11 @@ class SegmentData:
         a_mean, a_std = np.asarray(info['action_mean'], np.float32), np.asarray(info['action_std'], np.float32)
         self.z = torch.from_numpy(np.concatenate(z).astype(np.float32)).to(device)
         self.actions = torch.from_numpy((np.concatenate(actions)-a_mean)/a_std).to(device, amp_dtype())
-        self.proprio = torch.from_numpy((np.concatenate(proprio)-np.asarray(proprio_stats['mean'], np.float32))
-                                        / np.asarray(proprio_stats['std'], np.float32)).to(device)
+        if align:
+            self.proprio = torch.from_numpy(np.concatenate(proprio).astype(np.float32)).to(device)
+        else:
+            self.proprio = torch.from_numpy((np.concatenate(proprio)-np.asarray(proprio_stats['mean'], np.float32))
+                                            / np.asarray(proprio_stats['std'], np.float32)).to(device)
         self.limit = torch.from_numpy(np.concatenate(limit)).to(device)
         levels = np.concatenate(levels)
         frames = np.bincount(levels, minlength=4)
@@ -96,7 +127,8 @@ class SegmentData:
         mask = steps < self.limit[g][:, None]
         steps = torch.minimum(steps, self.limit[g][:, None]-1)
         z = (self.z[g]-self.z_mean)/self.z_std
-        return z[:, None], self.actions[steps].float(), mask, self.proprio[g]
+        extra = align_features(self.proprio[g]) if self.align else self.proprio[g]
+        return z[:, None], self.actions[steps].float(), mask, extra
 
 
 def main():
@@ -106,6 +138,8 @@ def main():
     p.add_argument('--data', type=Path, required=True, help='Scripted demonstrations (train)')
     p.add_argument('--val-data', type=Path, required=True, help='Scripted demonstrations (validation)')
     p.add_argument('--min-placed', type=int, default=0)
+    p.add_argument('--variables', type=Path, help='demo_variables.py output of --data (alignment-input --init)')
+    p.add_argument('--val-variables', type=Path, help='demo_variables.py output of --val-data (alignment-input --init)')
     p.add_argument('--self', dest='self_dirs', type=Path, nargs='+', required=True, help='collect_rollouts.py outputs')
     p.add_argument('--segments', default='segments.json', help='File of self_segments.py in every --self directory')
     p.add_argument('--self-fraction', type=float, default=.5)
@@ -129,15 +163,25 @@ def main():
     ckpt = torch.load(args.init, map_location=device, weights_only=False)
     base = dict(ckpt['info'])
     cfg = PolicyConfig(**ckpt['config'])
-    if cfg.proprio_dim:
-        raise SystemExit(f'{args.init} has an extra input; finetune_self.py trains image-only policies')
+    align = base.get('extra_input') == 'align'
+    if cfg.proprio_dim and not align:
+        raise SystemExit(f'{args.init} has an extra input other than the alignment offset')
+    if align != (args.variables is not None and args.val_variables is not None):
+        raise SystemExit('--variables and --val-variables go with an alignment-input --init, and only with it')
     train = EpisodeData(args.data, base, cfg.horizon, device, min_placed=args.min_placed)
     stats = train.proprio_stats
     val = EpisodeData(args.val_data, base, cfg.horizon, device, proprio_stats=stats, min_placed=args.min_placed)
     own = SegmentData(args.self_dirs, args.segments, base, cfg.horizon, device, stats,
-                      None if args.balance_levels else args.level_weight)
-    evals = dict(eval=val, eval_train=train, eval_self=own)
-    batches = Mixture(train, [own], [args.self_fraction])
+                      None if args.balance_levels else args.level_weight, align)
+    if align:
+        train, val = use_variables(train, args.variables), use_variables(val, args.val_variables)
+        noise = AlignNoise(Path(base['estimator']).parent, device)
+        demos, val_demos = AlignData(train, noise, args.seed), AlignData(val, noise)
+        evals = dict(eval=val_demos, eval_train=AlignData(train, noise), eval_self=own)
+    else:
+        demos = train
+        evals = dict(eval=val, eval_train=train, eval_self=own)
+    batches = Mixture(demos, [own], [args.self_fraction])
     sizes = dict(train_episodes=train.episodes, train_anchors=len(train.anchors), val_episodes=val.episodes,
                  self_segments=own.segments, self_frames=len(own.z), self_frames_by_k=own.frames_by_k,
                  self_share_by_k=own.share_by_k)
@@ -162,7 +206,7 @@ def main():
         out = {}
         for name, data in evals.items():
             val_gen.manual_seed(1234)
-            out[name] = evaluate(ema, data, val_gen, False)
+            out[name] = evaluate(ema, data, val_gen, align)
         return out
 
     start = dict(step=0, **evaluate_all())
@@ -171,9 +215,9 @@ def main():
     log.write(json.dumps(start)+'\n')
     t0, running = time.time(), []
     for step in range(1, args.steps+1):
-        z, actions, mask, _ = batches.sample(gen, args.batch)
+        z, actions, mask, extra = batches.sample(gen, args.batch)
         with autocast(dtype):
-            loss = model.loss(z, actions, mask, gen, None)
+            loss = model.loss(z, actions, mask, gen, extra if align else None)
         opt.zero_grad(set_to_none=True)
         loss.backward()
         grad = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.))

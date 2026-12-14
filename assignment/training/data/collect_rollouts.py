@@ -11,7 +11,8 @@ Per episode, in --out/episodes:
                 goal_half_width, the agent (kind, policy, config) and the labelled events (signals.events)
   <seed>.npz    latents (F, D) the agent's frame latents; actions (steps, 25) the actions executed at every control
                 step; placed (steps,) the official count; stuck_steps (agent.end(), when the agent has the stuck
-                rule); proprio (steps+1, 75) and truth_object_* (steps+1, ...) the proprioception and the simulator's
+                rule) and the other per-decision records of agent.end() (align: align_estimate, the alignment input
+                the policy saw; servo: servo_mode, servo_variables, servo_opened, servo_held); proprio (steps+1, 75) and truth_object_* (steps+1, ...) the proprioception and the simulator's
                 object rows (row 0 is the reset, row t follows control step t). proprio and truth_* are for selecting
                 segments only; the policy never reads them.
 Episodes already written are skipped (resume with the same command).
@@ -87,7 +88,7 @@ def run_episode(job):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--policy', required=True)
-    p.add_argument('--kind', choices=('df', 'command'), default='df', help='As evaluate.py --kind')
+    p.add_argument('--kind', choices=('df', 'command', 'align', 'servo', 'wmselect'), default='df', help='As evaluate.py --kind')
     p.add_argument('--world-model', default='checkpoints/jepa/smwm-c3/model.pt')
     p.add_argument('--config', required=True, help='Agent keyword arguments as JSON, as evaluate.py --configs')
     p.add_argument('--split', default='train')
