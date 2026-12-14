@@ -1,6 +1,6 @@
 # Vision-Only Dexterous Box Stacking with a Latent World Model
 
-A simulated five-finger hand with 22 joints has to stack four boxes in a goal zone, seeing only two 128 px camera views. Starting from a course baseline (a latent world model, a diffusion-forcing policy and a subgoal planner), this project retrains the policy on clean scripted demonstrations and on states it reaches itself, adds an image-based estimate of the hand's offset from the box, and fixes two failure modes that appear only in closed loop. The mean stack height rises from 1.41 to 3.09 boxes.
+A simulated five-finger hand with 22 joints has to stack four boxes in a goal zone, seeing only two 128 px camera views. Starting from a course baseline (a latent world model, a diffusion-forcing policy and a subgoal planner), this project retrains the policy on clean scripted demonstrations and on states it reaches itself, adds an image-based estimate of the hand's offset from the box, and fixes two failure modes that appear only in closed loop. The mean stack height rises from 1.41 to 2.86 boxes.
 
 <p align="center">
   <img src="docs/env_demo.gif" width="480" alt="Four-box stacking in VariedBoxEnv (front and side views)" />
@@ -12,11 +12,11 @@ A simulated five-finger hand with 22 joints has to stack four boxes in a goal zo
 |---|---|---|---|---|---|
 | Baseline policy, no planning | 81.4% | 35.7% | 8.6% | 1.1% | 1.27 |
 | Baseline planner (16 candidates ranked by the world model against subgoal images) | 85.2% | 41.4% | 11.8% | 2.4% | 1.41 |
-| **This project** | **100%** | **95%** | **73%** | **41%** | **3.09** |
+| **This project** | **99.8%** | **92.6%** | **62.4%** | **31.4%** | **2.86** |
 
 - **Metric.** ≥k is the share of episodes whose stack reaches at least k boxes at some point; Mean boxes is the average peak stack height.
-- **Scenes.** The baselines are the course's numbers on 300 validation scenes × policy seeds 0, 2 and 3. This project's row is the first 100 validation scenes, seed 0.
-- **Compute.** The agent takes about 42 s per episode (8 parallel episodes on one NVIDIA L4); the baseline policy without planning takes 37 s under the same conditions.
+- **Scenes.** All rows: 300 validation scenes × policy seeds 0, 2 and 3; the baselines are the course's numbers. The reports are in [`results/`](results/).
+- **Compute.** The agent takes 42 s per episode (8 parallel episodes on one NVIDIA L4); the baseline planner takes 144 s under the same conditions, so the ratio is 0.29.
 
 ## The Problem
 

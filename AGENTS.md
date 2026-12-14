@@ -27,9 +27,10 @@
 |---|---|
 | `assignment/training/data/` | 课程原有的采集、缓存、teacher、事件标注（`signals.py`）、任务环境（`task.py`），以及：<br>脚本示范（`collect_script.py`，`scripted.py` 的 `order_rule`、`full_grip`；`resume_script` 从任意状态启动脚本，带 `commit_radius` 接着下降、`lower_radius` 接着下放）<br>示范逐帧的真值变量（`demo_variables.py`，定义在 `state_variables.py`）<br>闭环记录（`collect_rollouts.py`）<br>学生状态上的脚本标签（`variable_labels.py`）<br>回放闭环记录渲染估计器的帧（`render_student_frames.py`）<br>自己动作的记忆（`command_memory.py`，从 0 累加，测试时合规）<br>抓取结果和稳定塔的判定（`outcomes.py`）<br>DAgger 的核心代码，用户要求保留：`collect_dagger.py`（学生闭环运行，脚本接管并打标签；`--proprio` 学生读 proprio，只作诊断）、`relabel_dagger.py`、`label_teacher.py` |
 | `assignment/training/training/` | 课程原有的世界模型（`jepa.py`）、策略（`policy.py`，`proprio_dim` 默认 0 即发布的策略）、训练脚本，以及：<br>`finetune_policy.py`：从已有权重微调，`--min-placed 4` 只用放满的 episode，`--drop-phase settle` 剪掉示范的等待（B），`--proprio`、`--command` 加输入（DAgger 用到它的 `command_inputs`、`use_command`）<br>`estimator.py`：估计器，世界模型编码器的副本加 MLP，只读 128 px<br>`finetune_align.py`：对位偏差作为策略输入<br>`finetune_student.py`：示范混入学生状态的腕部水平标签，`best.pt` 由它训练；`--no-align` 是不带对位偏差的对照<br>`wm_readout.py`：想象 latent 上的读出头，世界模型挑候选用<br>`finetune_dagger.py`：DAgger 微调，每个 batch 按比例混合示范和 DAgger 数据 |
-| `assignment/training/planning/` | 官方评估 `evaluate.py`，`--kind` 可选：<br>`df`：单采样<br>`goal`：官方 planner<br>`command`：读变化量的策略<br>`align`：读对位偏差的策略（`align_agent.py`）<br>`servo`：最佳系统的 agent，`servo_agent.py`，`open_fingers` 是手指复位<br>`wmselect`：在 servo 上用世界模型挑候选，`wm_select_agent.py`<br>手停住时执行 8 块在 `agent.py` 的 `LatentPolicyAgent`（`stuck_window`、`stuck_radius`、`stuck_execute`）。`proprio_agent.py` 只给 DAgger 采集用。<br>`--record` 另存每条 episode 的真值、proprio、执行的动作、每步的放置数、agent 的 `end()` 数组和事件，放在 `<out-dir>/record/<报告名>/episodes/`，不改变 episode 和报告 |
+| `assignment/training/planning/` | 官方评估 `evaluate.py`，`--kind` 可选：<br>`df`：单采样<br>`goal`：官方 planner<br>`command`：读变化量的策略<br>`align`：读对位偏差的策略（`align_agent.py`）<br>`servo`：最佳系统的 agent，`servo_agent.py`，`open_fingers` 是手指复位<br>`wmselect`：在 servo 上用世界模型挑候选，`wm_select_agent.py`<br>手停住时执行 8 块在 `agent.py` 的 `LatentPolicyAgent`（`stuck_window`、`stuck_radius`、`stuck_execute`）。`slot_goals.py` 按示范的顺序（格子顺序、统一抓法）录子目标，格式同 `goals.py`，给官方 planner 用在我们的策略上。`proprio_agent.py` 只给 DAgger 采集用。<br>`--record` 另存每条 episode 的真值、proprio、执行的动作、每步的放置数、agent 的 `end()` 数组和事件，放在 `<out-dir>/record/<报告名>/episodes/`，不改变 episode 和报告 |
 | `scripts/analysis/` | 读 `--record` 记录的分析工具（运行时 `PYTHONPATH=.:scripts/analysis`）：<br>`attempt_outcomes.py`：每次抓取的结果<br>`failure_modes.py`：没放满的 episode 怎么结束<br>`failure_kinds.py`：所有失败按种类<br>`stage_analysis.py`：每级的抓取、停手、离塔<br>`tower_departures.py`：塔里的箱子怎么离开、稳定峰值<br>`grasp_geometry.py`：没抬起来的原因<br>`render_record.py`：把记录回放成视频<br>`paired_eval.py`：两次官方评估的同场景配对差和标准误<br>`attempt_by_box.py`：读 DAgger 采集的格式，每次抓取按箱子分组 |
 | `scripts/` | 课程原有的入口脚本；`replay_demos.py`、`replay_dagger.py`（回放核对示范和 DAgger 数据）、`watch_train.py`（等训练到某一步或出错时退出）；`gcp/env.sh` |
+| `results/` | 报告引用的官方评估 JSON（`evaluate.py` 写出的原文件），索引和命令格式见 `results/README.md` |
 | `cube_pick/` | MuJoCo 仿真器 |
 | `tests/` | 单元测试：`python -m unittest discover -s tests`（先 source 环境脚本）。有 1 个报错与代码无关：`test_recording_v2.CollectorCLI` 把子进程的 `PYTHONPATH` 换成临时目录，而 `.venv` 里没有安装本仓库 |
 
@@ -90,6 +91,7 @@ source scripts/gcp/env.sh
 checkpoints/jepa/smwm-c3/model.pt                 世界模型（最佳系统用它的编码器）
 checkpoints/policy/df-smwm-c1-sigma04/policy.pt   官方学生策略（T1 的出发点）
 dataset/goals/scripted-val300-every80/goals.npz   300 个验证场景的子目标（只给官方 planner）
+dataset/goals/slot-val100-every80/goals.npz       自己录的：前 100 个验证场景按示范顺序的子目标（slot_goals.py）
 dataset/derived/                                  官方示范的缓存和 latent
 ```
 
@@ -130,8 +132,9 @@ python -m assignment.training.planning.evaluate outputs/train/best.pt --kind ser
 ```
 
 - 消融：去掉 C，删掉三个 `stuck_*`；去掉手指复位，把 `open_fingers` 设为 false；换策略，把 `outputs/train/best.pt` 换成其他带对位偏差输入的权重。
-- 世界模型挑候选：`--kind wmselect`，`--configs` 再加 `"heads":"outputs/train/wm-readout-h8/heads.pt","candidates":8`。
-- 官方 planner：`--kind goal --goals dataset/goals/scripted-val300-every80/goals.npz --configs '{"candidates":16,"generate":16,"execute":1,"tau":0.25}'`，策略用 `checkpoints/policy/df-smwm-c1-sigma04/policy.pt`。
+- 世界模型挑候选（报告的实验 A）：`--kind wmselect`，`--configs` 再加 `"heads":"outputs/train/wm-readout-h8/heads.pt","candidates":16,"select_noise":1.0`。
+- 官方 planner：`--kind goal --goals dataset/goals/scripted-val300-every80/goals.npz --configs '{"candidates":16,"generate":16,"execute":1,"tau":0.25}'`，策略用 `checkpoints/policy/df-smwm-c1-sigma04/policy.pt`。用在 T1 上时，子目标换成 `python -m assignment.training.planning.slot_goals --out dataset/goals/slot-val100-every80 --scenes 100 --every 80` 录的。
+- 报告用到的评估和它们的驱动：`outputs/final/run.sh`、`run2.sh`（每项一行记在 `outputs/final/status.log`）；报告引用的 JSON 拷在仓库的 `results/` 里，索引见 `results/README.md`。
 - 失败分析：评估加 `--record`，再在 `<out-dir>/record/<报告名>` 上运行 `PYTHONPATH=.:scripts/analysis python scripts/analysis/<工具>.py`。
 - 配对比较：`python scripts/analysis/paired_eval.py <对照目录> <新目录>`。
 
@@ -187,13 +190,29 @@ cp outputs/train/student-align-10k/policy.pt outputs/train/best.pt
 - **主指标**是 `max_placed`，即 episode 内目标区连通堆叠数的峰值，不去抖。同时报告 ≥1 到 4 的比例和平均终值。100 个场景时，配对差的标准误约 0.11–0.14；300 个场景 × 3 个 seed 时约 0.05。
 - **对照**（100 个场景，采样 seed 0）：
   - 官方学生 `outputs/eval/gcp/n100/baseline/`，1.24；
-  - 采样噪声 0 `…/baseline-noise0/`，1.52。
+  - 采样噪声 0 `…/baseline-noise0/`，1.52；
+  - 官方 planner `…/final-baseline-planner/`，1.44，每条 episode 的 agent 用时 143.6 s（compute ratio 的分母）。
 - **最佳系统**（用户 2026-12-13 定）：`best.pt` + 估计器 + 手指复位 + C，配置见第 5 节。
-  - 100 个场景 3.09，在 `outputs/eval/gcp/n100/servo-nocorrect-open-stuck200-noise0/`，是代码整理前的运行，配置里另有 `"grasp_correct":false,"place_correct":false`，那两个开关已经删除，行为相同。
+  - 最终评估（300 个场景 × 3 个 seed，提交的代码 `ec6c521`）：平均峰值 2.86、终值 1.91，agent 用时 42.2 s，在 `outputs/eval/gcp/n300/final-best/`（带记录）。
+  - 100 个场景 3.09，在 `outputs/eval/gcp/n100/servo-nocorrect-open-stuck200-noise0/`。这是代码整理前的运行，配置里另有 `"grasp_correct":false,"place_correct":false`；那两个开关已经删除，行为相同。新方法与它配对。
   - 带记录的重跑 2.96，在 `…/best-nocorrect-record/`，只作失败统计。
-- **另开着纠正的版本**：
-  - 100 个场景 3.04，在 `…/servo-a1-open-stuck200-noise0/`；
-  - 300 个场景 × 3 个 seed 2.94，在 `outputs/eval/gcp/n300/servo-a1-open-stuck200-noise0/`。
+- **另开着纠正的版本**：100 个场景 3.04，在 `…/servo-a1-open-stuck200-noise0/`；300 个场景 × 3 个 seed 2.94，在 `outputs/eval/gcp/n300/servo-a1-open-stuck200-noise0/`。
+- **消融**（100 个场景，与 3.09 配对，都在 `outputs/eval/gcp/n100/`）：
+
+  | 去掉 | 平均峰值 | 目录 |
+  |---|---|---|
+  | 手停住时执行 8 块 | 2.71 | `final-noC` |
+  | 手指复位 | 2.60 | `student-align-10k-stuck200-noise0` |
+  | 学生状态的标签 | 2.70 | `final-nostudent` |
+
+- **实验 A**（100 个场景）：
+
+  | 运行 | 平均峰值 | 目录 |
+  |---|---|---|
+  | 最佳系统 + 读出头打分 | 2.97 | `final-wmselect16` |
+  | T1 + 官方 planner，按示范顺序的子目标 | 1.95 | `final-t1-planner-slotgoals` |
+  | T1 无规划，噪声 1 | 1.70 | `final-t1-noise1` |
+
 - **演进阶梯上各步的官方评估**（都在 `outputs/eval/gcp/n100/`）：
 
   | 步 | 目录 |
@@ -204,7 +223,7 @@ cp outputs/train/student-align-10k/policy.pt outputs/train/best.pt
   | `best.pt` | `student-align-10k-noise0`、`…-stuck200-noise0` |
   | 不带对位偏差的对照 | `student-noalign-10k-noise0` |
   | 纠正加手指复位、不加 C | `servo-a1-open-noise0` |
-  | 世界模型挑候选 | `wmselect-*` |
+  | 开发时的世界模型挑候选 | `wmselect-*` |
 
 - **整理后的代码与整理前等价**（2026-12-14 核对）：同样的帧送给新旧 agent，2 条 episode 718 次决策（servo）和 1 条 352 次决策（wmselect）的动作逐位相同；`finetune_student.py` 统计出的学生状态数与 `best.pt` 记录的相同。
 - **官方峰值不去抖**：掉落的箱子碰到塔 1 个控制步也计入。稳定峰值由 `tower_departures.py` 从带记录的评估算出，只作分析。
