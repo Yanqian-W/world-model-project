@@ -16,8 +16,6 @@ class LatentPolicyAgent:
     Call step(frame) at every block boundary (every STRIDE=5 control steps) with the tiled
     (128, 256, 3) uint8 RGB frame; returns the (STRIDE, 25) float32 raw actions in [-1, 1]
     for that block. noise scales the policy's initial sample (DFPolicy.sample); 1 is the released setting.
-    episode_noise: draw that sample once per episode, in reset(), and start every decision of the episode from it,
-    instead of drawing a new one at every decision (the released setting).
     stuck_window, stuck_radius, stuck_execute (all three or none; off by default): when the commanded wrist target
     has stayed horizontally within stuck_radius metres of where it was stuck_window control steps ago (the height
     is left out: a stuck hand may bob up and down, and grasping and placing move only the height for up to about
@@ -29,7 +27,7 @@ class LatentPolicyAgent:
     """
 
     def __init__(self, policy_path, device='cuda', generate=None, execute=1, n_steps=10, lag=0, seed=0,
-                 world_model=None, noise=1., episode_noise=False, stuck_window=None, stuck_radius=None,
+                 world_model=None, noise=1., stuck_window=None, stuck_radius=None,
                  stuck_execute=None):
         from assignment.training.training.jepa import load_model
         self.policy, info = load_policy(policy_path, device)
@@ -45,7 +43,6 @@ class LatentPolicyAgent:
         self._amp_dtype = amp_dtype()
         self.generate = generate or self.policy.cfg.horizon
         self.execute, self.n_steps, self.lag, self.noise = execute, n_steps, lag, noise
-        self.episode_noise = episode_noise
         if not 1 <= execute <= self.generate <= self.policy.cfg.horizon:
             raise ValueError('need 1 <= execute <= generate <= horizon')
         self.z_mean = torch.tensor(info['z_mean'], device=device)
@@ -79,8 +76,6 @@ class LatentPolicyAgent:
         if seed is not None:
             self.generator.manual_seed(int(seed))
         self.history, self.queue = [], []
-        self.start = (torch.randn(1, self.generate, self.policy.cfg.action_dim, device=self.device,
-                                  generator=self.generator) if self.episode_noise else None)
         if self.stuck_memory is not None:
             self.stuck_memory.reset()
             self.pending, self.wrist, self.stuck_steps, self.last_stuck = None, [self.stuck_memory.change[:2]], [], None
@@ -107,7 +102,7 @@ class LatentPolicyAgent:
         """The (generate, action_dim) normalized chunk to execute from: one sample of the policy. Subclasses that
         pick among several candidates override it."""
         return self.policy.sample(ctx, self.generate, self.n_steps, self.lag, self.generator,
-                                  proprio=None if extra is None else extra[None], noise=self.noise, start=self.start)[0]
+                                  proprio=None if extra is None else extra[None], noise=self.noise)[0]
 
     @torch.no_grad()
     def step(self, frame):
@@ -154,8 +149,6 @@ class GoalPlanningAgent(LatentPolicyAgent):
 
     def __init__(self, policy_path, device='cuda', candidates=16, tau=.25, **kwargs):
         super().__init__(policy_path, device, **kwargs)
-        if self.episode_noise:
-            raise ValueError('episode_noise is implemented for the one-sample agent only')
         if self.stuck_memory is not None:
             raise ValueError('stuck_window, stuck_radius and stuck_execute are implemented in LatentPolicyAgent.step only')
         self.candidates, self.tau = candidates, tau

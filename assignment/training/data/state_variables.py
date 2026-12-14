@@ -64,17 +64,3 @@ def nearest_box(sim, grasps):
         return None
     return min(rest, key=lambda i: np.linalg.norm(wrist-(row['object_pose'][i, :2]-grasps[i][0][:2])))
 
-
-def hand_pixels(sim, body='right_hand_C_MC'):
-    """(cameras, 2): where the palm is in each camera image (env.CAMERAS order), as (column, row) in [0, 1] of
-    the image's width and height. For training a hand locator only; at test time the location comes from the image."""
-    import mujoco
-    from cube_pick.env import CAMERAS
-    point = sim.data.xpos[mujoco.mj_name2id(sim.model, mujoco.mjtObj.mjOBJ_BODY, body)]
-    out = []
-    for name in CAMERAS:
-        c = mujoco.mj_name2id(sim.model, mujoco.mjtObj.mjOBJ_CAMERA, name)
-        rel = sim.data.cam_xmat[c].reshape(3, 3).T@(point-sim.data.cam_xpos[c])
-        f = .5/np.tan(np.deg2rad(sim.model.cam_fovy[c])/2)
-        out.append([.5+f*rel[0]/-rel[2], .5-f*rel[1]/-rel[2]])
-    return np.asarray(out, np.float32)

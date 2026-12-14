@@ -1,4 +1,4 @@
-"""One-sample policy agent conditioned on the alignment offset estimated from the current frame (Experiment 3.6)."""
+"""One-sample policy agent conditioned on the alignment offset estimated from the current frame."""
 import numpy as np
 import torch
 
@@ -10,8 +10,8 @@ class AlignPolicyAgent(LatentPolicyAgent):
 
     At every decision the estimator named in the policy's info (estimator.py) reads the current 128 px frame, the
     one the world model encodes, and its alignment offset (finetune_align.align_features) is the policy's extra
-    input. The agent reads only the frames, so it runs under the official evaluate.py (--kind align) and under
-    diagnose_failures.py (--variant align); its time is part of the agent's. end() returns the estimates of the
+    input. The agent reads only the frames, so it runs under the official evaluate.py (--kind align); its time is
+    part of the agent's. end() returns the estimates of the
     episode's decisions (align_estimate: x, y in metres and the valid bit).
     """
 
@@ -41,6 +41,6 @@ class AlignPolicyAgent(LatentPolicyAgent):
         from assignment.training.training.finetune_align import ALIGN, align_features
         x = torch.from_numpy(np.ascontiguousarray(self.frame)).to(self.device)[None]
         with self._autocast():
-            v = Estimator.variables(self.estimator(x, None))[:, ALIGN]
+            v = Estimator.variables(self.estimator(x))[:, ALIGN]
         self.estimates.append(v[0].cpu().numpy())
         return align_features(v)[0]

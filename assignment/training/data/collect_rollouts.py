@@ -1,5 +1,5 @@
 """Record closed-loop rollouts of an agent on training scenes, as material for training on its own successes
-(Experiment 3.4; segments are selected by self_segments.py).
+(the student's states of finetune_student.py and the estimator's frames).
 
 The loop, the agent and its seeding are those of assignment.training.planning.evaluate (make_agent, episode seed =
 scene seed + 1e6 * sample seed): every STRIDE control steps the agent gets the tiled 128 px camera frame and returns

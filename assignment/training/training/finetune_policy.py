@@ -23,9 +23,7 @@ Two data sources:
   --cache DIR --latents DIR   the released demonstration cache, as in train_policy.py (control run).
 
 The latent and action normalization of the initial checkpoint is kept, so the fine-tuned policy is a
-drop-in replacement for it. With --scratch only the configuration and the normalization of --init are used:
-the weights are freshly initialized, as in train_policy.py (whose defaults are --lr 3e-4 --warmup 2000).
-Checkpoints hold EMA weights and are written every --save-every steps.
+drop-in replacement for it. Checkpoints hold EMA weights and are written every --save-every steps.
 Every --eval-every steps the EMA weights are evaluated on a fixed batch of the validation set ('eval')
 and, with the same metrics, on a fixed batch of the training set ('eval_train').
 """
@@ -161,8 +159,6 @@ def main():
                    help='With --data: only episodes whose peak placed count reached this')
     p.add_argument('--drop-phase', nargs='+', default=[],
                    help='Cut the frames of these scripted-controller phases out of the demonstrations (needs --data)')
-    p.add_argument('--scratch', action='store_true',
-                   help='Freshly initialized weights; only the configuration and normalization of --init are kept')
     p.add_argument('--cache', type=Path, help='Released demonstration cache (control run)')
     p.add_argument('--latents', type=Path)
     p.add_argument('--max-sigma', type=float, default=None, help='With --cache: only episodes with action noise <= this')
@@ -219,10 +215,9 @@ def main():
         use_command(val, val.files, False, memory, cstats, val.keep)
     extra = args.proprio or args.command
     model = DFPolicy(cfg).to(device)
-    if not args.scratch:
-        missing, unexpected = model.load_state_dict(ckpt['state_dict'], strict=False)
-        if unexpected or any(not k.startswith('prop_in.') for k in missing):
-            raise SystemExit(f'checkpoint does not match the model: missing {missing}, unexpected {unexpected}')
+    missing, unexpected = model.load_state_dict(ckpt['state_dict'], strict=False)
+    if unexpected or any(not k.startswith('prop_in.') for k in missing):
+        raise SystemExit(f'checkpoint does not match the model: missing {missing}, unexpected {unexpected}')
     ema = copy.deepcopy(model).eval().requires_grad_(False)
     decay_params, other_params = [], []
     for name, prm in model.named_parameters():
@@ -233,7 +228,7 @@ def main():
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1, (s+1)/args.warmup)*.5*(1+math.cos(
         math.pi*min(1., s/args.steps))))
     info = dict(base, args={k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
-                init=str(args.init), init_step=None if args.scratch else base.get('step'), train_anchors=len(train.anchors),
+                init=str(args.init), init_step=base.get('step'), train_anchors=len(train.anchors),
                 val_anchors=len(val.anchors), parameters=sum(prm.numel() for prm in model.parameters()), **sizes)
     (args.out/'run.json').write_text(json.dumps(dict(config=asdict(cfg), **info), indent=1))
     gen = torch.Generator(device).manual_seed(args.seed)
@@ -257,10 +252,8 @@ def main():
         opt.step()
         sched.step()
         with torch.no_grad():
-            # from scratch the EMA warms up as in train_policy.py
-            decay = min(args.ema, (1+step)/(10+step)) if args.scratch else args.ema
             for e, m in zip(ema.parameters(), model.parameters()):
-                e.lerp_(m, 1-decay)
+                e.lerp_(m, 1-args.ema)
         running.append((loss.item(), grad))
         if step % 100 == 0 or step == args.steps:
             loss_avg, grad_avg = [sum(v)/len(v) for v in zip(*running)]

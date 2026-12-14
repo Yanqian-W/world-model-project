@@ -6,7 +6,7 @@ returns the next 5 raw actions. Each --configs entry is a JSON object of agent k
 arguments; every (checkpoint, config, sample_seed) tuple writes its own JSON report.
 
 --record (off by default; it changes neither the episodes nor the report) also saves every episode for offline
-analysis, as scripts/test/diagnose_failures.py does: <out-dir>/record/<report name>/episodes/<scene seed>.npz with the
+analysis (read by scripts/analysis/): <out-dir>/record/<report name>/episodes/<scene seed>.npz with the
 simulator's object rows of every control step (truth_*, row 0 the reset), proprio, the executed actions, the placed
 count after every step and the agent's end() arrays, and <scene seed>.json with the episode's result, goal zone and events
 (signals.events). The agent reads none of it.
@@ -81,24 +81,12 @@ def make_agent(kind, checkpoint, world_model, config):
         elif kind == 'command':
             from assignment.training.planning.command_agent import CommandPolicyAgent
             _worker[key] = CommandPolicyAgent(checkpoint, 'cuda', **kwargs)
-        elif kind == 'subgoal':
-            from assignment.training.planning.subgoal_agent import SubgoalPolicyAgent
-            _worker[key] = SubgoalPolicyAgent(checkpoint, 'cuda', **kwargs)
         elif kind == 'align':
             from assignment.training.planning.align_agent import AlignPolicyAgent
             _worker[key] = AlignPolicyAgent(checkpoint, 'cuda', **kwargs)
         elif kind == 'servo':
             from assignment.training.planning.servo_agent import ServoAlignAgent
             _worker[key] = ServoAlignAgent(checkpoint, 'cuda', **kwargs)
-        elif kind == 'safety':
-            from assignment.training.planning.safety_agent import SafetyAgent
-            _worker[key] = SafetyAgent(checkpoint, 'cuda', **kwargs)
-        elif kind == 'safety_loss':
-            from assignment.training.planning.safety_agent import LossSafetyAgent
-            _worker[key] = LossSafetyAgent(checkpoint, 'cuda', **kwargs)
-        elif kind == 'release_timing':
-            from assignment.training.planning.safety_agent import ReleaseTimingAgent
-            _worker[key] = ReleaseTimingAgent(checkpoint, 'cuda', **kwargs)
         elif kind == 'wmselect':
             from assignment.training.planning.wm_select_agent import WMSelectAgent
             _worker[key] = WMSelectAgent(checkpoint, 'cuda', **kwargs)
@@ -212,14 +200,12 @@ def main():
     p.add_argument('checkpoints', nargs='+', type=Path)
     p.add_argument('--world-model', type=Path, default=None,
                    help="Optional world-model checkpoint path (overrides info['encoder'] in the policy checkpoint)")
-    p.add_argument('--kind', choices=('df', 'goal', 'command', 'subgoal', 'align', 'servo', 'wmselect', 'safety', 'safety_loss', 'release_timing'), default='df',
+    p.add_argument('--kind', choices=('df', 'goal', 'command', 'align', 'servo', 'wmselect'), default='df',
                    help='df: one-sample policy; goal: planner with subgoals; command: one-sample policy that also '
-                        'reads its memory of its own commands (finetune_dagger.py --command); subgoal: one-sample '
-                        'policy conditioned on subgoals it generates from the first frame (finetune_goal.py); '
-                        'align: one-sample policy with the estimated alignment offset (finetune_align.py); servo: '
-                        'align plus the horizontal wrist correction from the estimated offsets (servo_agent.py); '
-                        'wmselect: servo plus world-model candidate selection in the grasp and place phases '
-                        '(wm_select_agent.py); safety: servo plus the world-model safety check (safety_agent.py); safety_loss: the same with the tower-loss head, near the tower only; release_timing: when to let go on the tower, by the world model (safety_agent.py)')
+                        'reads its memory of its own commands (finetune_dagger.py --command); align: one-sample '
+                        'policy with the estimated alignment offset (finetune_align.py); servo: align plus the finger '
+                        'reset (servo_agent.py, the best system); wmselect: servo plus world-model candidate '
+                        'selection in the grasp and place phases (wm_select_agent.py)')
     p.add_argument('--goals', type=Path, default=None, help='goals.npz from assignment.training.planning.goals (--kind goal)')
     p.add_argument('--configs', nargs='+', default=['{}'], help='JSON agent kwargs, e.g. {"generate": 16, "execute": 1}')
     p.add_argument('--split', default='val')

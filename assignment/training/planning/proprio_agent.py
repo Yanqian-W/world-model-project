@@ -10,7 +10,7 @@ class ProprioPolicyAgent(LatentPolicyAgent):
     """LatentPolicyAgent for a policy trained with PolicyConfig.proprio_dim > 0.
 
     step(frame) only receives the frame, so the episode loop must call begin(env, scene_seed) with the
-    StackTaskEnv before the first step (scripts/test/diagnose_failures.py does); the agent then reads
+    StackTaskEnv before the first step (collect_dagger.py --proprio does); the agent then reads
     the 75-D proprioception (joint positions, joint velocities, actuator targets) from env.env.proprio()
     at every block boundary. No privileged simulator state is read.
     """

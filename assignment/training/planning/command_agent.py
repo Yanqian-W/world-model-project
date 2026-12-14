@@ -15,7 +15,7 @@ class CommandPolicyAgent(LatentPolicyAgent):
     block returned by step() is assumed to be executed in full before the next call, as in the evaluation loops.
     The agent reads only the frames: the constants of the hand model (action scale, target limits, open-hand finger
     pose) are taken once from a fresh environment, and no environment of an episode is ever read, so the agent
-    runs under the official evaluate.py as well as under diagnose_failures.py.
+    runs under the official evaluate.py (--kind command).
     """
 
     def __init__(self, policy_path, device='cuda', **kwargs):
@@ -49,8 +49,8 @@ class CommandPolicyAgent(LatentPolicyAgent):
             ctx = [self.history[0]]*(self.policy.cfg.context-len(self.history))+self.history
             command = (torch.from_numpy(self.memory.change).to(self.device)-self.c_mean)/self.c_std
             blocks = self.policy.sample(torch.stack(ctx)[None], self.generate, self.n_steps, self.lag,
-                                        self.generator, proprio=command[None], noise=self.noise,
-                                        start=self.start)[0, :self.execute].cpu().numpy()
+                                        self.generator, proprio=command[None],
+                                        noise=self.noise)[0, :self.execute].cpu().numpy()
             raw = np.clip(blocks*self.a_std+self.a_mean, -1, 1).reshape(-1, STRIDE, RAW_ACTION_DIM)
             self.queue = list(raw)
         self.pending = self.queue.pop(0)

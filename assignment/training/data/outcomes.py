@@ -1,6 +1,5 @@
 """Outcomes of a recorded episode from its labelled events and simulator rows, shared by the analysis scripts
-(scripts/test: attempt_outcomes.py, tower_departures.py) and the selection of self-generated training segments
-(self_segments.py).
+(scripts/analysis: attempt_outcomes.py, tower_departures.py) and the world-model readout heads (wm_readout.py).
 
 `result` is an episode summary with events (signals.events), steps (the agent's control steps), goal_xy and
 goal_half_width; `truth` holds the simulator's object_* rows of every control step (row 0 is the reset).
