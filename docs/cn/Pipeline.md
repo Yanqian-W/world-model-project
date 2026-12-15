@@ -34,7 +34,7 @@
 |---|---|---|---|---|---|
 | 0 | 规则脚本 `ScriptedStackPolicy` | $s_t$ | $a$ | 无（手写） | 无 |
 | 0 | Teacher `ChunkMLP` | 190 维特权特征 | 10 步动作，执行前 5 步 | 脚本的加噪 rollout | 对脚本干净动作的 MSE |
-| 1 | 数据采集 | Teacher + 动作噪声 | 2 万条 $(I_t, A_t)$ | — | — |
+| 1 | 数据采集 | Teacher + 动作噪声 | 2 万条 $(I_t, A_t)$ | 无 | 无 |
 | 2 | 世界模型 `StackJEPA` | $z_{t-2:t}$、$A_{t-2:t}$ | $\hat z_{t+1}$ | 全部 2 万条 | 下一帧 latent 预测 + 逆动力学 |
 | 3 | 学生策略 `DFPolicy` | $z_t$（单帧） | $A_{t:t+15}$（8 s） | σ ≤ 0.04 的示范 | Diffusion Forcing（rectified flow） |
 | 4 | 世界模型 predictor 微调 | 同 Stage 2 | 16 步 rollout $\hat z_{t+1:t+16}$ | 学生策略的候选动作在仿真器中的真实结果 | 16 步开环 rollout MSE |

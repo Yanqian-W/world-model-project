@@ -4,8 +4,8 @@ older diagnosis records store them. The hand model has no other joints, so the d
 
 Several episodes of the same scene go in one video, one row each, so runs can be compared step by step. Each row shows
 the front and side cameras and a close-up that follows the palm from the side; its header gives the run's label, the
-control step, the official placed count at that step and the peak so far, and "executing 8 blocks (C)" while the agent
-runs the stuck rule (stuck_steps, when recorded). A row whose episode has ended keeps its last frame (an episode ends
+control step, the official placed count at that step and the peak so far, and "stall rule: executing 8 blocks" while
+the agent runs the rule for a stalled hand (stuck_steps, when recorded). A row whose episode has ended keeps its last frame (an episode ends
 early when all four boxes have stayed stacked for 10 control steps). --readouts adds, from the recorded actuator
 targets, the commanded wrist height relative to the start, how far the hand is held above that command (a hand
 resting on a box) and the finger closure (0 open, 1 closed; servo_agent.py).
@@ -99,7 +99,7 @@ def main():
             if t >= r['steps']:
                 line += '   (episode ended)'
             draw.text((6, 3), line, fill=(255, 255, 80), font=font)
-            note = 'executing 8 blocks (C)' if r['stuck'][T] else ''
+            note = 'stall rule: executing 8 blocks' if r['stuck'][T] else ''
             if args.readouts:
                 change = r['targets'][T]-r['targets'][0]
                 closure = float(change[3:]@closure_dir/(closure_dir@closure_dir))

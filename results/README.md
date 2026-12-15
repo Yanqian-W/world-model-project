@@ -17,7 +17,7 @@ Videos of representative episodes, with their own description, are in [`videos/`
 | `n300/servo-a1-open-stuck200-noise0` | The submitted system plus the grasp and place corrections (Experiment.md, chapter 5) |
 | `n100/final-baseline-planner` | The course's baseline planner on the same GPU (agent time for the compute ratio) |
 | `n100/servo-nocorrect-open-stuck200-noise0` | The submitted system, first 100 validation scenes, seed 0 |
-| `n100/final-noC`, `n100/final-nostudent`, `n100/student-align-10k-stuck200-noise0` | Ablations: without executing 8 blocks when stuck, without the student-state labels, without the finger reset |
+| `n100/final-no-stall-rule`, `n100/final-nostudent`, `n100/student-align-10k-stuck200-noise0` | Ablations: without the stall rule (executing 8 blocks when the hand has stalled), without the student-state labels, without the finger reset |
 | `n100/final-wmselect16` | The submitted system with world-model ranking of 16 candidates (readout heads) |
-| `n100/final-t1-planner-slotgoals`, `n100/final-t1-noise1` | The course's planner on the first fine-tuned policy (T1) with subgoals in the demonstrations' order, and T1 without planning at the same sampling noise |
+| `n100/final-demo-tuned-planner-slotgoals`, `n100/final-demo-tuned-noise1` | The course's planner on the policy fine-tuned on the scripted demonstrations, with subgoals in the demonstrations' order, and the same policy without planning at the same sampling noise |
 | `n100/baseline`, `n100/baseline-noise0`, `n100/ft-slot-10k-*`, `n100/align-vit128-10k-*`, `n100/student-*` | The steps from the released policy to the submitted system |

@@ -4,7 +4,7 @@
 
 ## 1. 现在的状态
 
-- **不再做新的训练**（用户 2026-12-14 定）。最佳系统是 `best.pt` + 估计器 + 手指复位 + 手停住时执行 8 块，不开纠正；配置见 AGENTS 第 5 节。
+- **不再做新的训练**（用户 2026-12-14 定）。最佳系统是最终策略（`best.pt`）+ 估计器 + 手指复位 + 手停住时执行 8 块，不开纠正；配置见 AGENTS 第 5 节。
 - **提交的代码**是 2026-12-14 当天 main 上的最后一个 commit（用户提交）。`ec6c521` 是整理后的代码；之后只加了文档、`results/`、`slot_goals.py`，以及默认关闭的抓取和放置纠正。纠正关闭时，agent 的动作与 `ec6c521` 逐位相同（AGENTS 第 6 节）。整理前的全部代码在 tag `experiments-full`。权重在 Hugging Face 的 `yqwang12/cis628-world-model-project`（公开）：`best.pt`、估计器、实验 A 的读出头。
 - **报告的实验都已跑完**（结果写在 Experiment.md 4.7 节、第 5 章和 7.15 节，目录见 AGENTS 第 6 节）：
   - 最终评估：2.86，终值 1.91；
@@ -15,8 +15,8 @@
 
 ## 2. 还要做的事
 
-1. **留出场景（12 月 15–17 日）。** 导师会给出 `evaluate.py` 的命令。用提交的代码，把命令里的策略和 agent 换成我们的（`outputs/train/best.pt --kind servo`，`--configs` 同最终评估），跑 seed 0、2、3，交 JSON。跑之前先和用户核对命令。
-2. **报告。** 报告写明每个数字背后的命令（`results/README.md` 有命令格式）和 AI 使用说明。
+1. **留出场景（12 月 15–17 日）** 导师会给出 `evaluate.py` 的命令。用提交的代码，把命令里的策略和 agent 换成我们的（`outputs/train/best.pt --kind servo`，`--configs` 同最终评估），跑 seed 0、2、3，交 JSON。跑之前先和用户核对命令。
+2. **报告** 报告写明每个数字背后的命令（`results/README.md` 有命令格式）和 AI 使用说明。
 
 ## 3. 工作方式（用户定的）
 

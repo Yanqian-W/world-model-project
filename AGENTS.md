@@ -26,7 +26,7 @@
 | 目录 | 内容 |
 |---|---|
 | `assignment/training/data/` | 课程原有的采集、缓存、teacher、事件标注（`signals.py`）、任务环境（`task.py`），以及：<br>脚本示范（`collect_script.py`，`scripted.py` 的 `order_rule`、`full_grip`；`resume_script` 从任意状态启动脚本，带 `commit_radius` 接着下降、`lower_radius` 接着下放）<br>示范逐帧的真值变量（`demo_variables.py`，定义在 `state_variables.py`）<br>闭环记录（`collect_rollouts.py`）<br>学生状态上的脚本标签（`variable_labels.py`）<br>回放闭环记录渲染估计器的帧（`render_student_frames.py`）<br>自己动作的记忆（`command_memory.py`，从 0 累加，测试时合规）<br>抓取结果和稳定塔的判定（`outcomes.py`）<br>DAgger 的核心代码，用户要求保留：`collect_dagger.py`（学生闭环运行，脚本接管并打标签；`--proprio` 学生读 proprio，只作诊断）、`relabel_dagger.py`、`label_teacher.py` |
-| `assignment/training/training/` | 课程原有的世界模型（`jepa.py`）、策略（`policy.py`，`proprio_dim` 默认 0 即发布的策略）、训练脚本，以及：<br>`finetune_policy.py`：从已有权重微调，`--min-placed 4` 只用放满的 episode，`--drop-phase settle` 剪掉示范的等待（B），`--proprio`、`--command` 加输入（DAgger 用到它的 `command_inputs`、`use_command`）<br>`estimator.py`：估计器，世界模型编码器的副本加 MLP，只读 128 px<br>`finetune_align.py`：对位偏差作为策略输入<br>`finetune_student.py`：示范混入学生状态的腕部水平标签，`best.pt` 由它训练；`--no-align` 是不带对位偏差的对照<br>`wm_readout.py`：想象 latent 上的读出头，世界模型挑候选用<br>`finetune_dagger.py`：DAgger 微调，每个 batch 按比例混合示范和 DAgger 数据 |
+| `assignment/training/training/` | 课程原有的世界模型（`jepa.py`）、策略（`policy.py`，`proprio_dim` 默认 0 即发布的策略）、训练脚本，以及：<br>`finetune_policy.py`：从已有权重微调，`--min-placed 4` 只用放满的 episode，`--drop-phase settle` 剪掉示范的等待（剪掉等待训练的策略，只用于采集），`--proprio`、`--command` 加输入（DAgger 用到它的 `command_inputs`、`use_command`）<br>`estimator.py`：估计器，世界模型编码器的副本加 MLP，只读 128 px<br>`finetune_align.py`：对位偏差作为策略输入<br>`finetune_student.py`：示范混入学生状态的腕部水平标签，`best.pt` 由它训练；`--no-align` 是不带对位偏差的对照<br>`wm_readout.py`：想象 latent 上的读出头，世界模型挑候选用<br>`finetune_dagger.py`：DAgger 微调，每个 batch 按比例混合示范和 DAgger 数据 |
 | `assignment/training/planning/` | 官方评估 `evaluate.py`，`--kind` 可选：<br>`df`：单采样<br>`goal`：官方 planner<br>`command`：读变化量的策略<br>`align`：读对位偏差的策略（`align_agent.py`）<br>`servo`：最佳系统的 agent，`servo_agent.py`，`open_fingers` 是手指复位；`grasp_correct`、`place_correct` 是抓取和放置纠正（Experiment 第 5 章），默认关闭，最佳系统不开<br>`wmselect`：在 servo 上用世界模型挑候选，`wm_select_agent.py`<br>手停住时执行 8 块在 `agent.py` 的 `LatentPolicyAgent`（`stuck_window`、`stuck_radius`、`stuck_execute`）。`slot_goals.py` 按示范的顺序（格子顺序、统一抓法）录子目标，格式同 `goals.py`，给官方 planner 用在我们的策略上。`proprio_agent.py` 只给 DAgger 采集用。<br>`--record` 另存每条 episode 的真值、proprio、执行的动作、每步的放置数、agent 的 `end()` 数组和事件，放在 `<out-dir>/record/<报告名>/episodes/`，不改变 episode 和报告 |
 | `scripts/analysis/` | 读 `--record` 记录的分析工具（运行时 `PYTHONPATH=.:scripts/analysis`）：<br>`attempt_outcomes.py`：每次抓取的结果<br>`failure_modes.py`：没放满的 episode 怎么结束<br>`failure_kinds.py`：所有失败按种类<br>`stage_analysis.py`：每级的抓取、停手、离塔<br>`tower_departures.py`：塔里的箱子怎么离开、稳定峰值<br>`grasp_geometry.py`：没抬起来的原因<br>`render_record.py`：把记录回放成视频<br>`render_states.py`：按记录的关节和箱子位姿逐帧渲染（不重算物理），同一场景的几次运行并排，`results/videos/` 由它渲染<br>`paired_eval.py`：两次官方评估的同场景配对差和标准误<br>`attempt_by_box.py`：读 DAgger 采集的格式，每次抓取按箱子分组 |
 | `scripts/` | 课程原有的入口脚本；`replay_demos.py`、`replay_dagger.py`（回放核对示范和 DAgger 数据）、`watch_train.py`（等训练到某一步或出错时退出）；`gcp/env.sh` |
@@ -89,7 +89,7 @@ source scripts/gcp/env.sh
 
 ```
 checkpoints/jepa/smwm-c3/model.pt                 世界模型（最佳系统用它的编码器）
-checkpoints/policy/df-smwm-c1-sigma04/policy.pt   官方学生策略（T1 的出发点）
+checkpoints/policy/df-smwm-c1-sigma04/policy.pt   官方学生策略（示范微调策略的出发点）
 dataset/goals/scripted-val300-every80/goals.npz   300 个验证场景的子目标（只给官方 planner）
 dataset/goals/slot-val100-every80/goals.npz       自己录的：前 100 个验证场景按示范顺序的子目标（slot_goals.py）
 dataset/derived/                                  官方示范的缓存和 latent
@@ -100,9 +100,9 @@ dataset/derived/                                  官方示范的缓存和 laten
 ```
 outputs/train/best.pt                             策略，复制自 outputs/train/student-align-10k/policy.pt；info 里记着估计器路径
 outputs/train/estimator-vit128/estimator.pt       估计器（另有 val_predictions.npz、full_predictions.npz：训练对位偏差输入时抽误差用）
-outputs/train/ft-slot-10k/policy.pt               T1
-outputs/train/ft-slot-nosettle-10k/policy.pt      B，只用于采集闭环记录
-outputs/train/align-vit128-10k/policy.pt          对位偏差策略（best.pt 的出发点）
+outputs/train/ft-slot-10k/policy.pt               示范微调策略
+outputs/train/ft-slot-nosettle-10k/policy.pt      剪掉等待训练的策略，只用于采集闭环记录
+outputs/train/align-vit128-10k/policy.pt          对位偏差策略（最终策略的出发点）
 outputs/train/wm-readout-h8/heads.pt              世界模型挑候选的读出头（报告的实验 A）
 ```
 
@@ -112,7 +112,7 @@ outputs/train/wm-readout-h8/heads.pt              世界模型挑候选的读出
 |---|---|
 | `script-demos-slot-self-collected/{train,val}` | 脚本示范，场景号 640000 起，3000 + 300 条 |
 | `demo-variables-self-collected/slot-{train,val}` | 示范逐帧的真值变量 |
-| `self-rollouts-self-collected/{t1-stuck,b-stuck}` | T1 + C、B + C 的闭环记录，场景号 650000 起，各 1000 条 |
+| `self-rollouts-self-collected/{t1-stuck,b-stuck}` | 示范微调策略、剪掉等待训练的策略各加手停住时执行 8 块的闭环记录，场景号 650000 起，各 1000 条 |
 | `variable-labels-self-collected/{t1-stuck,b-stuck}` | 学生状态上的脚本标签 |
 | `student-frames-self-collected/{t1-stuck,b-stuck}-{train,val,full}` | 估计器的帧（旧的渲染里另有 384 px 的帧，现在的代码不再用） |
 
@@ -131,10 +131,10 @@ python -m assignment.training.planning.evaluate outputs/train/best.pt --kind ser
   --out-dir outputs/eval/gcp/n100/<名字>
 ```
 
-- 消融：去掉 C，删掉三个 `stuck_*`；去掉手指复位，把 `open_fingers` 设为 false；换策略，把 `outputs/train/best.pt` 换成其他带对位偏差输入的权重。
+- 消融：去掉手停住时执行 8 块，删掉三个 `stuck_*`；去掉手指复位，把 `open_fingers` 设为 false；换策略，把 `outputs/train/best.pt` 换成其他带对位偏差输入的权重。
 - 抓取和放置纠正（Experiment 第 5 章）：`--configs` 再加 `"grasp_correct":true,"place_correct":true`。
 - 世界模型挑候选（报告的实验 A）：`--kind wmselect`，`--configs` 再加 `"heads":"outputs/train/wm-readout-h8/heads.pt","candidates":16,"select_noise":1.0`。
-- 官方 planner：`--kind goal --goals dataset/goals/scripted-val300-every80/goals.npz --configs '{"candidates":16,"generate":16,"execute":1,"tau":0.25}'`，策略用 `checkpoints/policy/df-smwm-c1-sigma04/policy.pt`。用在 T1 上时，子目标换成 `python -m assignment.training.planning.slot_goals --out dataset/goals/slot-val100-every80 --scenes 100 --every 80` 录的。
+- 官方 planner：`--kind goal --goals dataset/goals/scripted-val300-every80/goals.npz --configs '{"candidates":16,"generate":16,"execute":1,"tau":0.25}'`，策略用 `checkpoints/policy/df-smwm-c1-sigma04/policy.pt`。用在示范微调策略上时，子目标换成 `python -m assignment.training.planning.slot_goals --out dataset/goals/slot-val100-every80 --scenes 100 --every 80` 录的。
 - 报告用到的评估和它们的驱动：`outputs/final/run.sh`、`run2.sh`（每项一行记在 `outputs/final/status.log`）；报告引用的 JSON 拷在仓库的 `results/` 里，索引见 `results/README.md`。
 - 失败分析：评估加 `--record`，再在 `<out-dir>/record/<报告名>` 上运行 `PYTHONPATH=.:scripts/analysis python scripts/analysis/<工具>.py`。
 - 配对比较：`python scripts/analysis/paired_eval.py <对照目录> <新目录>`。
@@ -144,21 +144,21 @@ python -m assignment.training.planning.evaluate outputs/train/best.pt --kind ser
 ```bash
 D=dataset/script-demos-slot-self-collected; V=dataset/demo-variables-self-collected
 R=dataset/self-rollouts-self-collected; L=dataset/variable-labels-self-collected; T=dataset/student-frames-self-collected
-C='{"generate":16,"execute":1,"noise":0,"stuck_window":200,"stuck_radius":0.01,"stuck_execute":8}'
+CFG='{"generate":16,"execute":1,"noise":0,"stuck_window":200,"stuck_radius":0.01,"stuck_execute":8}'
 # 1 脚本示范和真值变量
 python -m assignment.training.data.collect_script --out $D/train --split train --start-seed 640000 --scenes 3000 --workers 8 --order-rule slot --full-grip
 python -m assignment.training.data.collect_script --out $D/val --split val --start-seed 640000 --scenes 300 --workers 8 --order-rule slot --full-grip
 python -m assignment.training.data.demo_variables --data $D/train --out $V/slot-train --min-placed 4 --workers 12
 python -m assignment.training.data.demo_variables --data $D/val --out $V/slot-val --min-placed 4 --workers 12
-# 2 T1，以及只用于采集的 B
+# 2 示范微调策略，以及只用于采集的剪掉等待训练的策略
 python -m assignment.training.training.finetune_policy --init checkpoints/policy/df-smwm-c1-sigma04/policy.pt \
   --out outputs/train/ft-slot-10k --data $D/train --val-data $D/val --min-placed 4 --steps 10000
 python -m assignment.training.training.finetune_policy --init outputs/train/ft-slot-10k/policy.pt --drop-phase settle \
   --out outputs/train/ft-slot-nosettle-10k --data $D/train --val-data $D/val --min-placed 4 --steps 10000
 # 3 闭环记录
-python -m assignment.training.data.collect_rollouts --policy outputs/train/ft-slot-10k/policy.pt --config "$C" \
+python -m assignment.training.data.collect_rollouts --policy outputs/train/ft-slot-10k/policy.pt --config "$CFG" \
   --start-seed 650000 --scenes 1000 --workers 8 --out $R/t1-stuck
-python -m assignment.training.data.collect_rollouts --policy outputs/train/ft-slot-nosettle-10k/policy.pt --config "$C" \
+python -m assignment.training.data.collect_rollouts --policy outputs/train/ft-slot-nosettle-10k/policy.pt --config "$CFG" \
   --start-seed 650000 --scenes 1000 --workers 8 --out $R/b-stuck
 for n in t1-stuck b-stuck; do
   # 4 学生状态的标签
@@ -175,7 +175,7 @@ python -m assignment.training.training.estimator --out outputs/train/estimator-v
 python -m assignment.training.training.finetune_align --init outputs/train/ft-slot-10k/policy.pt --out outputs/train/align-vit128-10k \
   --data $D/train --val-data $D/val --min-placed 4 --variables $V/slot-train --val-variables $V/slot-val \
   --estimator outputs/train/estimator-vit128/estimator.pt
-# 7 best.pt
+# 7 最终策略
 python -m assignment.training.training.finetune_student --init outputs/train/align-vit128-10k/policy.pt \
   --out outputs/train/student-align-10k --data $D/train --val-data $D/val --min-placed 4 \
   --variables $V/slot-train --val-variables $V/slot-val --student t1-stuck b-stuck
@@ -187,25 +187,25 @@ cp outputs/train/student-align-10k/policy.pt outputs/train/best.pt
 
 ## 6. 评估协议与现在的结果
 
-- **对比用相同的场景和 seed 成对进行。** GCP 上同一设置连跑两次，逐条结果不同（首次放置的控制步会差几步），配对差的标准误已经包含这部分变化。换了 GPU、精度或 torch 版本，逐条结果会变；导师发布的逐条日志也不能配对。
+- **对比用相同的场景和 seed 成对进行** GCP 上同一设置连跑两次，逐条结果不同（首次放置的控制步会差几步），配对差的标准误已经包含这部分变化。换了 GPU、精度或 torch 版本，逐条结果会变；导师发布的逐条日志也不能配对。
 - **主指标**是 `max_placed`，即 episode 内目标区连通堆叠数的峰值，不去抖。同时报告 ≥1 到 4 的比例和平均终值。100 个场景时，配对差的标准误约 0.11–0.14；300 个场景 × 3 个 seed 时约 0.05。
 - **对照**（100 个场景，采样 seed 0）：
   - 官方学生 `outputs/eval/gcp/n100/baseline/`，1.24；
   - 采样噪声 0 `…/baseline-noise0/`，1.52；
   - 官方 planner `…/final-baseline-planner/`，1.44，每条 episode 的 agent 用时 143.6 s（compute ratio 的分母）。
-- **最佳系统**（用户 2026-12-13 定）：`best.pt` + 估计器 + 手指复位 + C，配置见第 5 节。
+- **最佳系统**（用户 2026-12-13 定）：最终策略（`best.pt`）+ 估计器 + 手指复位 + 手停住时执行 8 块，配置见第 5 节。
   - 最终评估（300 个场景 × 3 个 seed，代码 `ec6c521`）：平均峰值 2.86、终值 1.91，agent 用时 42.2 s，在 `outputs/eval/gcp/n300/final-best/`（带记录）。
   - 100 个场景 3.09，在 `outputs/eval/gcp/n100/servo-nocorrect-open-stuck200-noise0/`。这是代码整理前的运行，配置里另有 `"grasp_correct":false,"place_correct":false`；现在这两个开关默认就是关的，行为相同。新方法与它配对。
   - 带记录的重跑 2.96，在 `…/best-nocorrect-record/`，只作失败统计。
 - **最佳系统 + 抓取和放置纠正**（Experiment 第 5 章）：
   - 100 个场景 3.04，在 `…/servo-a1-open-stuck200-noise0/`；300 个场景 × 3 个 seed 2.94，在 `outputs/eval/gcp/n300/servo-a1-open-stuck200-noise0/`。这两次运行时纠正默认开着，所以 JSON 的配置里没有这两个开关；用现在的代码重跑要显式传 true。
-  - 纠正读真值的上界（`best.pt` + 手指复位 + 纠正，不加 C，带记录，只作诊断）在 `outputs/diagnosis/gcp/servo-a0-open/`，读估计值的对照在 `…/servo-a1-open/`；这是整理前诊断脚本的格式，代码在 tag `experiments-full`。
+  - 纠正读真值的上界（最终策略 + 手指复位 + 纠正，不加手停住时执行 8 块，带记录，只作诊断）在 `outputs/diagnosis/gcp/servo-a0-open/`，读估计值的对照在 `…/servo-a1-open/`；这是整理前诊断脚本的格式，代码在 tag `experiments-full`。
   - 手压在高箱子顶上的回放视频（同一场景两次对照，按记录摆放关节和箱子位姿）在 `outputs/diagnosis/gcp/pressed-video/`。
 - **消融**（100 个场景，与 3.09 配对，都在 `outputs/eval/gcp/n100/`）：
 
   | 去掉 | 平均峰值 | 目录 |
   |---|---|---|
-  | 手停住时执行 8 块 | 2.71 | `final-noC` |
+  | 手停住时执行 8 块 | 2.71 | `final-no-stall-rule` |
   | 手指复位 | 2.60 | `student-align-10k-stuck200-noise0` |
   | 学生状态的标签 | 2.70 | `final-nostudent` |
 
@@ -214,19 +214,19 @@ cp outputs/train/student-align-10k/policy.pt outputs/train/best.pt
   | 运行 | 平均峰值 | 目录 |
   |---|---|---|
   | 最佳系统 + 读出头打分 | 2.97 | `final-wmselect16` |
-  | T1 + 官方 planner，按示范顺序的子目标 | 1.95 | `final-t1-planner-slotgoals` |
-  | T1 无规划，噪声 1 | 1.70 | `final-t1-noise1` |
+  | 示范微调策略 + 官方 planner，按示范顺序的子目标 | 1.95 | `final-demo-tuned-planner-slotgoals` |
+  | 示范微调策略无规划，噪声 1 | 1.70 | `final-demo-tuned-noise1` |
 
 - **演进阶梯上各步的官方评估**（都在 `outputs/eval/gcp/n100/`）：
 
   | 步 | 目录 |
   |---|---|
-  | T1 | `ft-slot-10k-noise0` |
-  | T1 + C | `ft-slot-10k-stuck200-noise0` |
+  | 示范微调策略 | `ft-slot-10k-noise0` |
+  | 示范微调策略 + 手停住时执行 8 块 | `ft-slot-10k-stuck200-noise0` |
   | 对位偏差 | `align-vit128-10k-noise0`、`…-stuck200-noise0` |
-  | `best.pt` | `student-align-10k-noise0`、`…-stuck200-noise0` |
+  | 最终策略 | `student-align-10k-noise0`、`…-stuck200-noise0` |
   | 不带对位偏差的对照 | `student-noalign-10k-noise0` |
-  | 纠正加手指复位、不加 C | `servo-a1-open-noise0` |
+  | 纠正加手指复位、不加手停住时执行 8 块 | `servo-a1-open-noise0` |
   | 开发时的世界模型挑候选 | `wmselect-*` |
 
 - **整理后的代码与整理前等价**（2026-12-14 核对）：同样的帧送给新旧 agent，2 条 episode 718 次决策（servo）和 1 条 352 次决策（wmselect）的动作逐位相同；`finetune_student.py` 统计出的学生状态数与 `best.pt` 记录的相同。
@@ -243,7 +243,7 @@ cp outputs/train/student-align-10k/policy.pt outputs/train/best.pt
 ## 8. Git
 
 - 远程 `origin` 是 `https://github.com/Yanqian-W/world-model-project`，分支是 `main`。tag `experiments-full`（commit 8fd4ed7）是整理代码之前的全部代码。
-- **提交（commit）和推送（push）都由用户来做，agent 不运行 `git commit`、`git push`。** 改动留在工作区，做完后告诉用户改了哪些文件；用户要求时可以替他拟 commit message（英文，与现有风格一致）。
+- **提交（commit）和推送（push）都由用户来做，agent 不运行 `git commit`、`git push`** 改动留在工作区，做完后告诉用户改了哪些文件；用户要求时可以替他拟 commit message（英文，与现有风格一致）。
 - 交给用户提交之前，跑相关的测试，或做一次最小规模的运行验证。
 - 不应进入提交的内容：`outputs/`、`dataset/`、`checkpoints/`、`.venv/`（都已被忽略），以及任何 token、密钥或凭据。
 
