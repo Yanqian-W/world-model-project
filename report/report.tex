@@ -1,0 +1,337 @@
+\documentclass[10pt]{article}
+\usepackage[margin=0.85in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype,booktabs,graphicx,tabularx,xcolor}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+\usepackage[font=small,labelfont=bf]{caption}
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{\vspace{-2em}Vision-Only Box Stacking with a Latent World Model}
+\author{Yanqian Wang\\CIS 6280 Final Project, Training Track}
+\date{\vspace{-1em}December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+A simulated 22-joint hand has to stack four boxes while seeing only two 128\,px camera images. The course baseline combines a frozen latent world model, a Diffusion Forcing policy and a planner that ranks candidate actions against subgoal images. Our analysis shows that the baseline is limited by its policy rather than by its planner. We fine-tune the policy on clean demonstrations from a modified scripted expert, give it an image-based estimate of the hand's offset from the target box, train it with expert labels on the states it reaches itself, and add two simple test-time rules for failures that only appear in closed loop. On all 300 validation scenes with seeds 0, 2 and 3 the system stacks 2.86 boxes on average, compared with 1.27 and 1.41 for the two baselines, at 0.29 times the compute of the baseline planner. Ranking candidates with the world model does not improve it, because the candidates of a single policy rarely differ in outcome.
+\end{abstract}
+
+\section{Introduction}
+
+\subsection{Task}
+
+The task is to stack four boxes on a goal zone with a simulated five-finger hand. The hand has 22 finger joints and sits on a wrist stage with three translational degrees of freedom. An episode lasts 1795 control steps of 0.1\,s, and each action changes the commanded position targets of the wrist and the fingers. Two of the boxes are 55\,mm tall and two are 85\,mm tall, and their widths are 50, 55 or 60\,mm. They start in four fixed cells on the table with a small random offset. At test time the agent may read only the front and side camera images at 128\,px. It may also remember its own actions, accumulated from zero, but it may not read proprioception, simulator state or subgoal images rendered for the evaluation scenes. Performance is measured by the peak number of boxes stacked in the goal zone during an episode, averaged over episodes. Following the course, we call this quantity mean boxes.
+
+The course provides a baseline with three parts. A frozen world model encodes each camera frame into a 192-dimensional latent and can predict future latents given actions. A Diffusion Forcing policy~\cite{chen2024diffusion}, which we call the baseline policy, maps the current latent to 16 action blocks of 5 control steps each. The baseline planner samples 16 candidate block sequences from this policy, imagines their outcomes with the world model and executes the candidate whose imagined latent is closest to a subgoal image recorded from a scripted expert. On the 300 validation scenes the baseline policy reaches 1.27 mean boxes and the baseline planner 1.41.
+
+\subsection{Why the baseline fails}
+
+We analysed the baseline policy with simulator state, which we used for analysis only. Its training data are noisy rollouts of a privileged teacher, and only 38\% of them stack all four boxes. The labels are the executed noisy actions rather than the teacher's intended actions. The teacher itself imitates a scripted expert that picks the next box by mass, and mass follows the box width. Widths differ by 5\,mm, which is less than one pixel at 128\,px. As a result, 59\% of the policy's grasps go to a box that is not the expert's next one.
+
+In closed loop, 87 to 91\% of the policy's frames are far from any demonstrated state. Grasps that start in such states place the box in only 22 to 28\% of cases, compared with 62 to 71\% near the demonstrations. The most common outcome of a grasp is that the box is never lifted, which happens in 43\% of grasps. When the fingers start to close, the median horizontal offset between the wrist and the grasp pose is 18.6\,mm, against 1.6\,mm for the expert. A linear probe shows that the latent encodes the wrist position (7.7\,mm median error) and whether a box is held (97\% accuracy), but not the offset between the hand and the box. For offsets of 10 to 30\,mm the probe's error is 12.6\,mm, as large as the offset itself. Finally, 69\% of the episodes that do not stack all four boxes end with a stalled hand that starts no new grasp in the last 447 steps.
+
+\subsection{Hypothesis}
+
+These observations point to the policy rather than the planner. A planner can only choose among the candidates the policy proposes, and here most candidates fail for the same reasons. We therefore hypothesized that the largest gains would come from changing what the policy learns and what it sees. We expected improvements from:
+\begin{itemize}
+    \item clean demonstrations whose decisions are visible in the image;
+    \item supplying the missing hand-to-box offset through an image-based estimator that is allowed at test time;
+    \item expert labels on the states that the policy actually reaches;
+    \item fixing problems that build up only in closed loop.
+\end{itemize}
+
+
+
+\section{Method}
+
+\subsection{Overview}
+
+Table~\ref{tab:components} lists the components of the final system in the order in which they were added. All training reuses the frozen world-model encoder and the baseline policy's architecture. The final system consists of the final policy, the offset estimator, zero sampling noise and two test-time rules.
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\linewidth}{l l Y}
+\toprule
+Component & Used in & What it does \\
+\midrule
+Zero sampling noise & test time & Samples each prediction from zero initial noise instead of Gaussian noise. \\
+Demonstration fine-tuning & training & Fine-tunes the baseline policy on clean demonstrations from a modified scripted expert. \\
+Offset estimator & both & Estimates the hand's offset from the target box in one 128\,px frame. \\
+Offset input & training & Conditions the policy on the estimated offset. \\
+Student-state labels & training & Trains the policy with expert labels on states it reaches itself. \\
+Stall rule & test time & Executes eight blocks at once when the commanded wrist has not moved for 200 steps. \\
+Finger reset & test time & Returns the finger targets to the open hand when a descent on a box begins. \\
+\bottomrule
+\end{tabularx}
+\caption{Components of the final system.}
+\label{tab:components}
+\end{table}
+
+\subsection{Demonstrations from a modified expert}
+
+The expert is the course's scripted controller, which reads simulator state. We changed two of its decisions so that both depend only on what the camera shows. It takes the boxes in a fixed order given by their starting cells, beginning with the cell under the hand at reset, and it closes the fingers in the same way on every box, as it would on a 60\,mm box. Without noise, the modified expert stacks four boxes in 97\% of 100 scenes and is as fast as the original. We recorded 3000 training and 300 validation scenes with new seeds. To cover states slightly off the expert's path, each episode has its own execution noise, which is zero for 20\% of the episodes and log-uniform between 0.01 and 0.05 otherwise. The label of every frame is the expert's clean action at the state that was actually reached. Only episodes that stack four boxes are kept, which leaves 2829 training episodes.
+
+\subsection{Demonstration fine-tuning}
+
+We fine-tune the baseline policy on these demonstrations for 10,000 steps with learning rate $10^{-4}$, 1000 warm-up steps, batch size 1024 and an EMA decay of 0.999, keeping its normalization statistics. We call the result the demonstration-tuned policy. For data collection only, we trained a second policy from it with the expert's 30-step pause after each placement cut out of the demonstrations. This policy trained without the pause is not part of the final system.
+
+\subsection{Offset estimator}
+
+To obtain states that the policy actually reaches, we ran the demonstration-tuned policy and the policy trained without the pause in closed loop on 1000 training scenes each, with the stall rule described below and zero sampling noise. We recorded latents, executed actions and simulator state. Replaying these rollouts, we rendered 128\,px frames, every 18th frame in general and every 3rd frame while a box is held or the hand is low near a box. For each frame, simulator state gives seven targets. Two are the horizontal offset of the wrist from the expert's grasp pose for the nearest box that is neither in the tower nor on the floor. Three are the offset of a held box from the tower top. The last two are flags that indicate whether a target box exists and whether a box is held.
+
+The estimator is a copy of the world model's ViT encoder followed by a two-layer MLP with 512 hidden units. All encoder weights are trained, while the policy keeps using the frozen original. We train it for 20,000 steps with batch size 128 and AdamW under a one-cycle schedule peaking at $10^{-4}$. The loss is a smooth L1 loss on valid offsets plus a cross-entropy loss on the flags. On validation frames with true offsets below 10\,mm, the median error is 3.2\,mm, and the estimator adds 8.6\,ms per decision. A separate image network at 128\,px, a network at 384\,px and a crop around the hand were all less accurate.
+
+\subsection{Offset input}
+
+The policy receives the two offset values, divided by 50\,mm, together with the target flag. They pass through a two-layer MLP whose output layer is initialized to zero, and the result is added to the last latent token, so that training starts exactly at the demonstration-tuned policy. We train from it for 10,000 steps on the demonstrations. Because the policy will see estimates rather than true offsets at test time, we add to the true offset in every batch an error drawn from the estimator's validation errors in the same offset range, using bins at 0, 10, 20, 30 and 50\,mm, together with the estimated flag. We call the result the offset-input policy.
+
+\subsection{Student-state labels}
+
+In the demonstrations the expert is almost always aligned, so the policy has little reason to use the offset. We therefore added expert labels on the states the policy reaches itself. From the closed-loop rollouts we take every 18th decision frame as a state, which gives 31,201 training states from 1604 episodes and 7,708 validation states from 396 episodes. For each state we restore the simulator, restart the expert and take its next action block as the label. A restarted expert has no memory of what it was doing, so we let it keep descending when the hand is low and within 30\,mm of a grasp pose, and keep lowering when a held box is within 30\,mm of its target. States in which two or more parts of the hand press on a box that is not lifted are dropped, because a restarted expert reopens the hand there.
+
+Starting from the offset-input policy, we train for 10,000 steps at $10^{-4}$ on batches that contain 80\% demonstrations and 20\% student states. Demonstrations contribute all action dimensions to the loss. A student-state label fills only the first block, and only its two horizontal wrist dimensions enter the loss. The restarted expert first moves the fingers and the wrist height to its own pose, so these dimensions are learned from the demonstrations alone. The result is the final policy.
+
+\subsection{Test-time agent}
+
+Every 5 control steps the agent encodes the current frame, runs the estimator and samples 16 blocks from the final policy. Sampling starts from zero noise rather than Gaussian noise, so each decision is deterministic given the frame. The agent keeps track of its own commanded targets by summing the actions it has executed since the start of the episode. It does not use absolute targets, because the initial wrist position reveals the scene layout. The agent normally executes the first block and applies two rules.
+
+\textbf{The stall rule addresses a hand that stops after a placement.} If the commanded wrist has moved less than 10\,mm horizontally during the last 200 control steps, the agent executes eight blocks at once and does not apply the rule again for at least 200 steps. In the demonstrations the wrist always moves at least 22.8\,mm within 200 steps, so the rule does not fire during normal behaviour.
+
+\textbf{The finger reset addresses drifting finger targets.} At the decision that starts a descent on a box, the finger actions of the block are replaced by a move back to the open hand, at most one full finger action per step. A descent starts when the estimator sees a target box and no held box, the commanded wrist is more than 3\,mm below its start height, the finger closure is below 0.3 on a scale from 0 for the open hand to 1 for the closed grasp, and these conditions did not hold at the previous decision.
+
+\subsection{Privileged information and extra data}
+
+The scripted expert reads simulator state. It produced the 3300 demonstration episodes and the student-state labels. Simulator state also provided the estimator's training targets and the true offsets used as policy input during training. Proprioception and contact information were used only for analysis. Beyond the course's data, we used the 3300 demonstration episodes, 2000 closed-loop rollouts on training scenes and the estimator frames rendered from them. At test time the agent reads only the two 128\,px images and its own executed actions. It uses neither subgoal images nor the world model's predictor.
+
+\subsection{Relation to prior work}
+
+DextrAH-RGB~\cite{singh2024dextrah} trains a privileged teacher and distills the entire policy into an image-based student, and Student-Informed Teacher Training~\cite{messikommer2025student} adapts the teacher to the information the student can perceive. Our approach instead measures on the student's own states which variable it lacks, estimates only that variable from images and trains with noise that matches the estimator's error. Compared with DAgger~\cite{ross2011reduction}, we learn from expert labels on student states only the part of the action that a restarted expert labels reliably.
+
+\section{Official results}
+
+Table~\ref{tab:official} compares the final system with the two baselines on all 300 validation scenes with seeds 0, 2 and 3. The final system reaches 2.86 mean boxes. The three seeds give 2.88, 2.85 and 2.85, and the standard error over scenes is 0.04. Almost every episode places at least one box, and 31\% stack all four. The stack at the end of an episode is about one box lower than the peak, because placed boxes are later knocked off or fall. Section~\ref{sec:failures} analyses these losses, and Figure~\ref{fig:stills} shows one scene.
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\linewidth}{Y cccc ccc}
+\toprule
+Agent & $\geq$1 & $\geq$2 & $\geq$3 & 4 & Mean boxes & Mean final & Agent time (s) \\
+\midrule
+Baseline policy & 81.4\% & 35.7\% & 8.6\% & 1.1\% & 1.27 & 1.02 & 37.7 \\
+Baseline planner & 85.2\% & 41.4\% & 11.8\% & 2.4\% & 1.41 & 1.16 & 143.6 \\
+\textbf{Final system} & \textbf{99.8\%} & \textbf{92.6\%} & \textbf{62.4\%} & \textbf{31.4\%} & \textbf{2.86} & \textbf{1.91} & \textbf{42.2} \\
+\bottomrule
+\end{tabularx}
+\caption{Results on all 300 validation scenes with seeds 0, 2 and 3. The baseline rates are the course's numbers. A column $\geq k$ gives the share of episodes whose stack reaches at least $k$ boxes, and mean final is the stack at the last step. Agent time is the mean \code{agent\_s} per episode on one NVIDIA L4 with 8 parallel episodes, measured for the baselines on the first 100 scenes.}
+\label{tab:official}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.82\linewidth]{figures/stills.png}
+\caption{Validation scene 100947 at step 1500, front camera. From left to right: the baseline policy with one box, the baseline planner with two boxes (rerun for this figure, one box in the evaluation) and the final system, which stacked all four boxes at step 1442.}
+\label{fig:stills}
+\end{figure}
+
+All development decisions used the first 100 validation scenes. On these scenes the final system reaches 2.98, and on the remaining 200 scenes it reaches 2.80. We regard the second number as the better estimate for unseen scenes.
+
+The configuration builds the agent from the final policy and the offset estimator. It generates 16 blocks per decision, executes one block, samples with zero noise, enables the finger reset and uses the stall rule with a window of 200 steps, a radius of 10\,mm and eight blocks. Section~\ref{sec:repro} gives the exact command.
+
+The evaluation script records \code{agent\_s}, the time spent inside the agent's decision calls during an episode. It excludes physics and rendering. On one NVIDIA L4 with 8 parallel episodes, our agent takes 42.2\,s per episode and the baseline planner takes 143.6\,s, so the \textbf{compute ratio is 0.29}. The baseline policy alone takes 37.7\,s, which shows that most of our agent's time is the policy's own sampling.
+
+\section{Experiment A: ranking candidates with the world model}
+
+\subsection{Setup}
+
+We compared policies with and without world-model ranking of their candidates in two settings. In the first setting, the baseline planner ranks candidates of the demonstration-tuned policy. The planner imagines 16 candidates for 16 blocks with sampling noise 1 and picks the one closest to the current subgoal image, with the course's threshold of 0.25 for advancing to the next subgoal. The released subgoal images follow the original expert's box order, which differs from ours in the first box in 72 of the first 100 scenes. We therefore recorded new subgoal images for these scenes with our expert, every 80 steps and in the same format. The planner cannot run the final system, which needs the estimator input and the test-time rules, so we used the demonstration-tuned policy and compared it with the same policy at the same noise without planning.
+
+In the second setting, readout-head scoring ranks candidates of the final system. Two small heads read, from an imagined latent 8 blocks ahead, the probability that a box is held and the number of boxes in the tower. On imagined latents both heads are clearly more accurate than heads that read only the current latent, and close to heads that read the true future latent. In the grasp and place phases, the agent samples 16 candidates, namely the policy's own output at zero noise and 15 samples at noise 1. It imagines each for 8 blocks and switches to another candidate only when its score exceeds that of the first candidate by more than 0.05. This scoring needs no subgoal images.
+
+\subsection{Results}
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\linewidth}{Y cccc ccc}
+\toprule
+Agent & $\geq$1 & $\geq$2 & $\geq$3 & 4 & Mean boxes & Mean final & Agent time (s) \\
+\midrule
+Demonstration-tuned policy, noise 1 & 85\% & 55\% & 22\% & 8\% & 1.70 & 1.14 & 37.0 \\
+\quad with the baseline planner & 92\% & 64\% & 31\% & 8\% & 1.95 & 1.42 & 141.4 \\
+Final system & 100\% & 95\% & 73\% & 41\% & 3.09 & 2.28 & 41.8 \\
+\quad with readout-head scoring & 100\% & 96\% & 64\% & 37\% & 2.97 & 2.12 & 80.0 \\
+\bottomrule
+\end{tabularx}
+\caption{With and without world-model ranking, first 100 validation scenes, seed 0.}
+\label{tab:rank}
+\end{table}
+
+Table~\ref{tab:rank} and Figure~\ref{fig:compute} show the results. All differences are paired over the same scenes, and we call a difference significant when it exceeds twice its standard error. The baseline planner adds 0.25 to the demonstration-tuned policy, with a standard error of 0.16, which is not significant. It recovers no more than what sampling noise costs, since the same policy without planning reaches 1.91 at zero noise. Readout-head scoring changes the chosen candidate in 22\% of grasp decisions and 50\% of place decisions, yet it lowers mean boxes by 0.12 with a standard error of 0.12, which is also not significant.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.5\linewidth]{figures/compute.pdf}
+\caption{Mean boxes against mean agent time per episode, first 100 validation scenes, seed 0. Arrows connect each policy without ranking to the same policy with world-model ranking.}
+\label{fig:compute}
+\end{figure}
+
+\subsection{Why ranking does not help}
+
+To find the reason, we executed every candidate in the simulator on 30 scenes and compared the true outcomes with the world model's choice. The ranking itself works. When the candidates' true outcomes differ, the world model picks the best candidate in 64\% of grasp decisions and 67\% of place decisions, while the policy's first candidate is the best in only 36\% and 29\%. The candidates, however, rarely differ. Their true outcomes differ in only 5\% of grasp decisions and 18\% of place decisions, so a good ranking has little to choose from. Candidates built from parameterized motions, such as shifting the hand by 1 to 2\,cm before a grasp or waiting 2 to 4 blocks, did not change this. Within 16 blocks their outcomes hardly differed. Over 32 blocks they did differ, but the world model then chose worse than the policy, and even a perfect choice would only have raised grasp success from 42\% to 50\%. The world model predicts well whether the policy will succeed, with an AUC of 0.98 for grasps, but in the states where failure is predicted, all candidates fail.
+
+\section{Experiment B: evidence for each stage}
+
+Figure~\ref{fig:stages} adds the components one at a time and then removes each of the three main components from the final system. All runs use the first 100 validation scenes with seed 0, and each difference is paired over the same scenes.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.92\linewidth]{figures/stages.pdf}
+\caption{Mean boxes on the first 100 validation scenes, seed 0. (a) Each bar adds one component to the bar above it. (b) Each bar removes one component from the final system. Brackets give the paired difference and its standard error, against the bar above in (a) and against the final system in (b). n.s.\ marks differences that are not significant.}
+\label{fig:stages}
+\end{figure}
+
+\subsection{Adding the components one at a time}
+
+Zero sampling noise raises mean boxes from 1.24 to 1.52. The gain comes from the smaller noise and not from consistent decisions, because drawing one fixed noise sample for the whole episode lowers the score to 0.24. Demonstration fine-tuning adds 0.39. Training the same architecture from scratch on the same demonstrations reaches only 1.45, which suggests that the pretraining of the baseline policy is needed.
+
+The offset input on its own adds 0.14, which is not significant. In the demonstrations the offset is between 10 and 50\,mm in only 9\% of frames, so the policy learns to ignore it, and changing the input by 10\,mm moves the predicted wrist by only 0.3 to 1\,mm. Student-state labels without the offset input are not significant either, with 2.02 against 1.91. Together, the two components add 0.48 over the demonstration-tuned policy, which is significant. A probe on student states had predicted this. Adding the true offset to the latent lowered the error of predicting the expert's horizontal wrist action by 19\%, and by 30\% during descents.
+
+The stall rule adds 0.52 to the demonstration-tuned policy, from 1.91 to 2.43, but only 0.21 to the policy trained with student-state labels. A restarted expert moves straight on to the next box after a placement, and the student-state labels teach the policy to do the same, so fewer stalls remain. The finger reset then adds 0.49. Finger targets are summed from the policy's own actions, and several of them sit at joint limits where part of each change is clipped. After a few grasps, the fingers no longer open fully. In this abnormal state, the hand starts to close about 20\,mm above the box. In a controlled test where the hand was placed above a single aligned box, 83 to 100\% of descents that began with a drifted finger pose started closing more than 15\,mm too high. With the reset, the hand lifted the box in 94 to 100\% of these descents.
+
+\subsection{Removing components from the final system}
+
+Removing the stall rule from the final system lowers mean boxes by 0.38, removing the finger reset by 0.49 and removing the student-state labels by 0.39. All three differences are significant, and without the student-state labels the final stack is also significantly lower. A likely reason why the stall rule matters again in the final system is that, with the finger reset, the grasps after a stall now succeed.
+
+\section{Analysis}
+
+\subsection{Remaining failures}
+\label{sec:failures}
+
+We ran the final system once more on the first 100 scenes while recording simulator state, which gave 2.96 mean boxes. Given $k$ boxes in the tower, it reaches the next box in 99\%, 96\%, 72\% and 50\% of the episodes for $k$ from 0 to 3. We classified its 263 failures. Grasps that never lift the box make up 33\%. Losses at the tower make up 45\%, of which 23 points are boxes that fall while being placed, 13 points are boxes knocked off or taken by the empty hand and 9 points are boxes hit by the carried box. Another 16\% are grasps still unresolved at the end of the episode.
+
+Boxes fall during placement mostly because the policy opens the hand while the box is still 1 to 3\,cm above the tower top. Of such releases in the air, 54\% end with the box falling, against 20\% when the box rests on the tower before release. The failed lifts are mostly consequences of earlier failures. Only 2\% of them target a box that was never touched. The others target boxes that were pushed (45\%), fell over (40\%) or stand next to the tower (12\%). A further failure is a hand that lands on top of a tall box and pushes down without closing. In the final evaluation this happened 1104 times, and 86\% of these cases involved an 85\,mm box. Finally, the official peak also counts boxes that touch the tower for a single step. Counting only boxes that stay in the tower for 5 steps lowers mean boxes by about 0.4.
+
+\subsection{Grasp and place correction and its upper bound}
+
+Our offset estimator can also be used directly at test time. In the grasp and place correction, the agent replaces the block's horizontal wrist actions with a move that cancels the estimated offset. During a descent with an offset below 5\,cm the move is limited to 10\,mm per step, and near the tower top with an offset below 6\,cm it is limited to 5\,mm per step. As a diagnostic upper bound, we also ran the correction with the true offset from the simulator. Table~\ref{tab:correct} gives the results.
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\linewidth}{Y cc cc cc}
+\toprule
+Setting & $\geq$1 & 4 & Mean boxes & Mean final & Grasps placed & Not lifted \\
+\midrule
+Final system, 300 scenes $\times$ 3 seeds & 99.8\% & 31.4\% & 2.86 & 1.91 & & \\
+\quad with the correction from the estimator & 98.9\% & 38.3\% & 2.94 & 2.01 & & \\
+\midrule
+Without the stall rule, 100 scenes, correction from the estimator & 98\% & 27\% & 2.79 & 1.96 & 64\% & 13\% \\
+\quad correction from the true offset & 92\% & 34\% & 2.77 & 2.25 & 75\% & 5\% \\
+\bottomrule
+\end{tabularx}
+\caption{Grasp and place correction. Grasps placed and not lifted are shares of all grasp attempts.}
+\label{tab:correct}
+\end{table}
+
+With the estimate, the correction raises mean boxes by 0.08 with a standard error of 0.05, which is not significant, so the final system does not use it. It raises the share of four-box stacks by 6.9 points with a standard error of 2.5, but more episodes end with no box at all, 10 against 2 out of 900. The true offset shows what a better estimator could give. Fewer grasps fail to lift the box (5\% against 13\%), more grasps end with the box placed (75\% against 64\%), and the final stack is 0.29 higher. The estimate falls short because it is least accurate exactly where the correction acts. When the hand is above the box or the box is near the tower top, the estimate reports only one third to two thirds of the true offset, and its direction is off by a median of 50 to 70 degrees.
+
+Mean boxes does not rise even with the true offset, because of the failure described in Section~\ref{sec:failures}. With exact alignment, the hand lands on top of a tall box more often, in 60\% of first contacts with a tall box against 37\% with the estimator, and it never does so on a short box. Without the stall rule nothing pulls the hand away, and the number of episodes with no box at all rises from 2 to 8. These scenes lower mean boxes by 0.18, while all other scenes gain 0.16. 
+
+\subsection{What did not work}
+
+Table~\ref{tab:failed} lists the main attempts that did not improve the system. Each was evaluated on the first 100 scenes with seed 0 and compared with the best system of its time, unless the table says otherwise.
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{0.42\linewidth} Y}
+\toprule
+Attempt & Result \\
+\midrule
+Training from scratch on the new demonstrations & 1.45, below the demonstration-tuned policy (1.91) \\
+Commanded-target change as an extra policy input & 1.93, no gain over the demonstration-tuned policy \\
+Removing the post-placement pause from the demonstrations & 1.65, lower, and the policy now stalls after the first box \\
+Always executing 2, 4 or 8 blocks & 1.88, 1.87 and 1.83, with fewer stalls but more failed grasps \\
+Subgoal frames as policy input & 1.87 and 1.81, no gain \\
+Retraining on the system's own successful segments & 1.85, and 2.00 with the stall rule, below 2.43 \\
+Student-state labels for the wrist height (four variants) & 2.16, 1.82, 1.28 and 1.46, all below the final policy (2.39) \\
+Retraining the estimator on its own closed-loop frames & 2.15, below 2.39, because in its own loop it reads 45\% of 10 to 20\,mm offsets as below 5\,mm \\
+\midrule
+Holding the box on the tower before release & 2.78, below 3.09, because the hand pushes the tilted box into the tower \\
+Moving the hand to the nearest upright box after a stall & 2.67 to 2.96, none above 3.09 \\
+Aligning above the box before descending & 2.50 on 32 scenes, lower, because it breaks the normal descent \\
+Lowering the box further before release & 3.07, fewer drops but more towers knocked over \\
+Forbidding descents near the tower with an empty hand & 2.44 on 32 scenes, lower, because the hand stalls beside the tower \\
+World-model veto of actions predicted to break the tower & 2.41 to 2.88 on 32 scenes, none above 3.09 \\
+\bottomrule
+\end{tabularx}
+\caption{Attempts that did not improve the system, in mean boxes.}
+\label{tab:failed}
+\end{table}
+
+\subsection{Lessons}
+
+Three lessons stand out. First, data quality and training strategy may matter more than model design. Improving expert demonstrations and fine-tuning the policy brought greater gains than adding planning mechanisms. Second, effective imitation learning requires consistency between policy observations and expert supervision. Additional supervision is only useful when the policy has access to the information needed to reproduce the expert's decisions. Third, closed-loop performance depends not only on the learned policy but also on how it is deployed. Simple test-time rules can reduce accumulated execution errors, while overly restrictive rules may limit the policy's flexibility and introduce new failures.
+
+
+\section{Reproducibility}
+\label{sec:repro}
+
+The code is available at \url{https://github.com/Yanqian-W/world-model-project}. The final policy, the offset estimator and the readout heads are available at \url{https://huggingface.co/yqwang12/cis628-world-model-project}. Every number in Tables~\ref{tab:official} to~\ref{tab:correct} and Figures~\ref{fig:compute} and~\ref{fig:stages} comes from a report written by the course's evaluation script and stored unchanged in the \code{results} folder of the repository. Each report records the policy, the agent type and its full configuration, so the command behind every number can be read from its report. The final system was evaluated with
+\begin{small}
+\begin{verbatim}
+python -m assignment.training.planning.evaluate outputs/train/best.pt --kind servo \
+    --world-model checkpoints/jepa/smwm-c3/model.pt --scenes 300 --sample-seeds 0 2 3 \
+    --configs '{"generate":16,"execute":1,"noise":0,"open_fingers":true,
+               "stuck_window":200,"stuck_radius":0.01,"stuck_execute":8}'
+\end{verbatim}
+\end{small}
+% The other runs change the policy, the agent type or these options. Table~\ref{tab:commands} maps each result to its report. The training commands for every stage are listed in the repository's \code{AGENTS.md}. Failure statistics come from recorded evaluations and the scripts in \code{scripts/analysis}, and the runs with the true offset used the diagnosis script at git tag \code{experiments-full}.
+
+% \begin{table}[h]
+% \centering\small
+% \begin{tabularx}{\linewidth}{Y l l l Y}
+% \toprule
+% Result & Policy & Agent type & Evaluation & Report folder \\
+% \midrule
+% Final system (Table~\ref{tab:official}) & final & \code{servo} & 300, seeds 0, 2, 3 & \path{n300/final-best} \\
+% Baseline planner agent time & baseline & \code{goal} & 100, seed 0 & \path{n100/final-baseline-planner} \\
+% Baseline policy, noise 1 and 0 & baseline & \code{df} & 100, seed 0 & \path{n100/baseline}, \path{n100/baseline-noise0} \\
+% Demonstration fine-tuning, without and with the stall rule & demonstration-tuned & \code{df} & 100, seed 0 & \path{n100/ft-slot-10k-noise0}, \path{n100/ft-slot-10k-stuck200-noise0} \\
+% Offset input & offset-input & \code{align} & 100, seed 0 & \path{n100/align-vit128-10k-noise0} \\
+% Student-state labels, without and with the stall rule & final & \code{align} & 100, seed 0 & \path{n100/student-align-10k-noise0}, \path{n100/student-align-10k-stuck200-noise0} \\
+% Student-state labels without offset input & labels only & \code{df} & 100, seed 0 & \path{n100/student-noalign-10k-noise0} \\
+% Final system on 100 scenes & final & \code{servo} & 100, seed 0 & \path{n100/servo-nocorrect-open-stuck200-noise0} \\
+% Without the stall rule & final & \code{servo} & 100, seed 0 & \path{n100/final-no-stall-rule} \\
+% Without student-state labels & offset-input & \code{servo} & 100, seed 0 & \path{n100/final-nostudent} \\
+% Demonstration-tuned policy, noise 1, without and with the planner & demonstration-tuned & \code{df}, \code{goal} & 100, seed 0 & \path{n100/final-demo-tuned-noise1}, \path{n100/final-demo-tuned-planner-slotgoals} \\
+% Readout-head scoring & final & \code{wmselect} & 100, seed 0 & \path{n100/final-wmselect16} \\
+% Grasp and place correction & final & \code{servo} & 300, seeds 0, 2, 3 & \path{n300/servo-a1-open-stuck200-noise0} \\
+% \bottomrule
+% \end{tabularx}
+% \caption{The report behind each result. Folders are relative to \code{results} in the repository.}
+% \label{tab:commands}
+% \end{table}
+
+\section*{AI use}
+
+The Claude Code is used for code testing, result collection, and figure drawing.
+
+\begin{thebibliography}{9}\small
+\bibitem{chen2024diffusion}
+B.~Chen, D.~Mart\'i Mons\'o, Y.~Du, M.~Simchowitz, R.~Tedrake, and V.~Sitzmann, ``Diffusion forcing: Next-token prediction meets full-sequence diffusion,'' in \emph{Advances in Neural Information Processing Systems}, vol.~37, 2024, pp.~24081--24125.
+
+\bibitem{messikommer2025student}
+N.~Messikommer, J.~Xing, E.~Aljalbout, and D.~Scaramuzza, ``Student-informed teacher training,'' in \emph{Proc. Int. Conf. Learning Representations (ICLR)}, 2025.
+
+\bibitem{ross2011reduction}
+S.~Ross, G.~J.~Gordon, and J.~A.~Bagnell, ``A reduction of imitation learning and structured prediction to no-regret online learning,'' in \emph{Proc. Int. Conf. Artificial Intelligence and Statistics (AISTATS)}, vol.~15, 2011, pp.~627--635.
+
+\bibitem{singh2024dextrah}
+R.~Singh, A.~Allshire, A.~Handa, N.~D.~Ratliff, and K.~Van Wyk, ``DextrAH-RGB: Visuomotor policies to grasp anything with dexterous hands,'' in \emph{Proc. IEEE Int. Conf. Robotics and Automation (ICRA)}, 2026, pp.~5086--5093.
+
+\end{thebibliography}
+
+\end{document}
