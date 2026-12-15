@@ -5,22 +5,17 @@
 ## 1. 现在的状态
 
 - **不再做新的训练**（用户 2026-12-14 定）。最佳系统是 `best.pt` + 估计器 + 手指复位 + 手停住时执行 8 块，不开纠正；配置见 AGENTS 第 5 节。
-- **代码已冻结。** 提交的版本是 `ec6c521`；整理前的全部代码在 tag `experiments-full`。权重在 Hugging Face 的 `yqwang12/cis628-world-model-project`（公开）：`best.pt`、估计器、实验 A 的读出头。
-- **报告的实验都已跑完**（2026-12-14，全部用 `ec6c521`；结果写在 Experiment.md 4.7 节和 6.16 节，目录见 AGENTS 第 6 节）：
+- **提交的代码**是 2026-12-14 当天 main 上的最后一个 commit（用户提交）。`ec6c521` 是整理后的代码；之后只加了文档、`results/`、`slot_goals.py`，以及默认关闭的抓取和放置纠正。纠正关闭时，agent 的动作与 `ec6c521` 逐位相同（AGENTS 第 6 节）。整理前的全部代码在 tag `experiments-full`。权重在 Hugging Face 的 `yqwang12/cis628-world-model-project`（公开）：`best.pt`、估计器、实验 A 的读出头。
+- **报告的实验都已跑完**（结果写在 Experiment.md 4.7 节、第 5 章和 7.15 节，目录见 AGENTS 第 6 节）：
   - 最终评估：2.86，终值 1.91；
   - compute ratio：0.29（官方 planner 在同一块 L4 上 143.6 s）；
   - 三个消融都显著更低；
+  - 另开抓取和放置纠正：2.94，比最佳系统高 0.08，不显著；纠正读真值时抓取明显更准，但手压在高箱子顶上的情况变多，平均峰值的收益被抵消；
   - 世界模型排序的两种做法都没有显著提高。
-- **冻结之后新加、还没提交的文件**：
-  - `assignment/training/planning/slot_goals.py`：录按示范顺序的子目标；
-  - `results/`：报告引用的 JSON 和索引；
-  - 更新过的 Experiment.md、AGENTS.md、README.md 和本文件。
-
-  由用户提交；它们不改变提交版本里任何已有的代码。
 
 ## 2. 还要做的事
 
-1. **留出场景（12 月 15–17 日）。** 导师会给出 `evaluate.py` 的命令。用 `ec6c521` 的代码，把命令里的策略和 agent 换成我们的（`outputs/train/best.pt --kind servo`，`--configs` 同最终评估），跑 seed 0、2、3，交 JSON。跑之前先和用户核对命令。
+1. **留出场景（12 月 15–17 日）。** 导师会给出 `evaluate.py` 的命令。用提交的代码，把命令里的策略和 agent 换成我们的（`outputs/train/best.pt --kind servo`，`--configs` 同最终评估），跑 seed 0、2、3，交 JSON。跑之前先和用户核对命令。
 2. **报告。** 报告写明每个数字背后的命令（`results/README.md` 有命令格式）和 AI 使用说明。
 
 ## 3. 工作方式（用户定的）

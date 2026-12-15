@@ -9,7 +9,7 @@ wm_readout.py:
           the probability that a box is held after the head's horizon (grasp_heads, if given, else heads);
           grasp_score 'count': the expected official count instead (a candidate that knocks the tower scores
           lower), 'both': the sum of the two
-  place   a box held, its bottom less than place_height above the tower top and within place_radius of it:
+  place   a box held near the tower top (the servo agent's place correction condition, place_height, place_radius):
           the expected official count after the head's horizon (heads)
 The best candidate replaces the first only when its score is higher by more than `margin`; the finger reset of the
 servo agent then acts on the chosen block as on any other. phases names the phases that select (the others execute
@@ -27,8 +27,7 @@ GRASP, PLACE = 1, 2
 
 class WMSelectAgent(ServoAlignAgent):
     def __init__(self, policy_path, device='cuda', heads=None, candidates=8, select_noise=.5, margin=.05,
-                 phases=('grasp', 'place'), grasp_heads=None, grasp_score='held', place_height=.08, place_radius=.06,
-                 **kwargs):
+                 phases=('grasp', 'place'), grasp_heads=None, grasp_score='held', **kwargs):
         if heads is None:
             raise ValueError('give heads: the heads.pt of wm_readout.py')
         if not 2 <= candidates <= 16:
@@ -41,7 +40,6 @@ class WMSelectAgent(ServoAlignAgent):
         names = ('held', 'count') if grasp_score == 'both' else (grasp_score,)
         self.scorer = {GRASP: [self._load(g, n, device) for n in names], PLACE: [self._load(heads, 'count', device)]}
         self.candidates, self.select_noise, self.margin = candidates, select_noise, margin
-        self.place_height, self.place_radius = place_height, place_radius
         self.phase_on = {GRASP: 'grasp' in phases, PLACE: 'place' in phases}
         self.a_mean_t = torch.from_numpy(self.a_mean).to(device)
         self.a_std_t = torch.from_numpy(self.a_std).to(device)
@@ -58,7 +56,7 @@ class WMSelectAgent(ServoAlignAgent):
     def _phase(self, v):
         if v[2] > 0 and v[6] == 0 and self.memory.change[2] < -self.low_m:
             return GRASP
-        if v[6] > 0 and -.01 < v[5] < self.place_height and np.linalg.norm(v[3:5]) < self.place_radius:
+        if self._placing(v):
             return PLACE
         return 0
 

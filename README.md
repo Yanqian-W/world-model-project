@@ -13,6 +13,7 @@ A simulated five-finger hand with 22 joints has to stack four boxes in a goal zo
 | Baseline policy, no planning | 81.4% | 35.7% | 8.6% | 1.1% | 1.27 |
 | Baseline planner (16 candidates ranked by the world model against subgoal images) | 85.2% | 41.4% | 11.8% | 2.4% | 1.41 |
 | **This project** | **99.8%** | **92.6%** | **62.4%** | **31.4%** | **2.86** |
+| This project + grasp and place correction (the wrist is moved to cancel the estimated offset) | 98.9% | 93.0% | 64.2% | 38.3% | 2.94 |
 
 - **Metric.** ≥k is the share of episodes whose stack reaches at least k boxes at some point; Mean boxes is the average peak stack height.
 - **Scenes.** All rows: 300 validation scenes × policy seeds 0, 2 and 3; the baselines are the course's numbers. The reports are in [`results/`](results/).

@@ -9,7 +9,15 @@ open_fingers: at each decision that starts a descent on a box (the estimator see
 commanded wrist is below the start height by more than low_m and the finger closure is below closure_max; true now and
 not at the previous decision), the finger targets of that block move to the hand model's open pose (the uniform
 grasp's open pose of a 50 mm box) by at most one full finger action (0.15 rad) per control step, replacing the
-policy's finger actions of that block. Everything else is the policy's.
+policy's finger actions of that block.
+
+grasp_correct / place_correct (off in the best system; Experiment.md, the correction's upper bound): at each decision
+the horizontal wrist actions of the block are replaced with a move that cancels the offset the estimator reads,
+  grasp: descending on a box as above and the alignment offset within grasp_radius: at most grasp_step per control step
+         (the scripted descend limit);
+  place: a box held, its bottom less than place_height above the tower top and its horizontal offset from the tower
+         top within place_radius: at most place_step per control step (the scripted transport limit).
+Everything else is the policy's.
 
 The commanded wrist height and the finger closure come from the agent's memory of its own actions, counted from zero
 (command_memory.py); the start height is exactly the reset height. Closure is the finger change projected on the
@@ -40,7 +48,9 @@ def grasp_poses():
 
 
 class ServoAlignAgent(AlignPolicyAgent):
-    def __init__(self, policy_path, device='cuda', open_fingers=False, low_m=.003, closure_max=.3, **kwargs):
+    def __init__(self, policy_path, device='cuda', open_fingers=False, low_m=.003, closure_max=.3, grasp_correct=False,
+                 grasp_radius=.05, grasp_step=.01, place_correct=False, place_height=.08, place_radius=.06,
+                 place_step=.005, **kwargs):
         from assignment.training.data.command_memory import from_env
         from cube_pick.varied_boxes import VariedBoxEnv
         env = VariedBoxEnv(seed=0)
@@ -49,6 +59,8 @@ class ServoAlignAgent(AlignPolicyAgent):
         open_, closed50 = grasp_poses()[.05]
         self.open_pose, self.closure_dir = open_, closed50-open_
         self.open_fingers, self.low_m, self.closure_max = open_fingers, low_m, closure_max
+        self.grasp = dict(on=grasp_correct, radius=grasp_radius, step=grasp_step)
+        self.place = dict(on=place_correct, height=place_height, radius=place_radius, step=place_step)
         super().__init__(policy_path, device, **kwargs)
 
     def reset(self, seed=None):
@@ -92,6 +104,10 @@ class ServoAlignAgent(AlignPolicyAgent):
             if self.open_fingers and entering:
                 self.opened.append(len(self.variables)-1)
                 self._open(block)
+            if self.grasp['on'] and descending and np.linalg.norm(v[0:2]) < self.grasp['radius']:
+                self._shift(block, v[0:2], self.grasp['step'])
+            elif self.place['on'] and self._placing(v):
+                self._shift(block, v[3:5], self.place['step'])
         if self.stuck_memory is not None:
             self.pending = block
         self.executed = block
@@ -104,3 +120,14 @@ class ServoAlignAgent(AlignPolicyAgent):
         for k in range(len(block)):
             block[k, 3:] = np.clip((self.open_pose-fingers)/scale, -1, 1)
             fingers = np.clip(fingers+block[k, 3:]*scale, self.memory.low[3:], self.memory.high[3:])
+
+    def _placing(self, v):
+        return bool(v[6] > 0 and -.01 < v[5] < self.place['height'] and np.linalg.norm(v[3:5]) < self.place['radius'])
+
+    def _shift(self, block, offset, step):
+        """Replace the horizontal wrist actions of block with a move by -offset, at most step (m) per control step."""
+        remaining = -np.asarray(offset, np.float64)
+        for k in range(len(block)):
+            d = np.clip(remaining, -step, step)
+            block[k, :2] = d/self.memory.scale[:2]
+            remaining = remaining-d

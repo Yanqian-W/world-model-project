@@ -7,12 +7,14 @@ python -m assignment.training.planning.evaluate <policy> --kind <kind> --world-m
   --scenes <scenes> --sample-seeds <seed> --configs '<config>' [--goals <goals>]
 ```
 
-Runs at commit `ec6c521` (the submitted code) are named `final-*`. The others ran at earlier commits of the same repository, as their `code` field says; `grasp_correct` and `place_correct` in older configurations are switches that `ec6c521` no longer has (with both false the agent is the same).
+Runs named `final-*` are at commit `ec6c521`, the cleaned-up code. The submitted code is the last commit of 2026-12-14: after `ec6c521` it adds only documentation, these reports, `slot_goals.py` and the grasp and place corrections, which are off by default; with them off the agent's actions were checked to be bit-identical to those of `ec6c521` on the same frames. The other runs are at earlier commits of the same repository, as their `code` field says. At those commits `grasp_correct` and `place_correct` were on by default: a configuration that does not name them (`n300/servo-a1-open-stuck200-noise0`) ran with both corrections on, and to rerun it with the submitted code both must be given as true.
+
+Videos of representative episodes, with their own description, are in [`videos/`](videos/).
 
 | Directory | Run |
 |---|---|
 | `n300/final-best` | The submitted system, 300 validation scenes × seeds 0, 2, 3 |
-| `n300/servo-a1-open-stuck200-noise0` | The same with the grasp and place corrections switched on |
+| `n300/servo-a1-open-stuck200-noise0` | The submitted system plus the grasp and place corrections (Experiment.md, chapter 5) |
 | `n100/final-baseline-planner` | The course's baseline planner on the same GPU (agent time for the compute ratio) |
 | `n100/servo-nocorrect-open-stuck200-noise0` | The submitted system, first 100 validation scenes, seed 0 |
 | `n100/final-noC`, `n100/final-nostudent`, `n100/student-align-10k-stuck200-noise0` | Ablations: without executing 8 blocks when stuck, without the student-state labels, without the finger reset |
